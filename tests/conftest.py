@@ -30,6 +30,11 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     skipped = reporter.stats.get("skipped", [])
     if not skipped:
         return
+    # Under -qq the progress line is written without the reporter recording it,
+    # so ensure_newline() is a no-op; the writer's own line width is the only
+    # reliable signal that the cursor is mid-line.
+    if reporter._tw.width_of_current_line:
+        reporter.write("\n")
     reporter.write_line(f"SKIPS ARE FAILURES: {len(skipped)} skipped", red=True, bold=True)
     if session.exitstatus == 0:
         session.exitstatus = int(pytest.ExitCode.TESTS_FAILED)

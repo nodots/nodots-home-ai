@@ -5,8 +5,9 @@ The data root is ``${HOME_AI_DATA:-~/home-ai}`` and the environment file is
 module hard-codes none of it.
 
 Rules:
-- ``KEY=VALUE`` lines, split on the first ``=``; surrounding whitespace and one
-  pair of matching quotes are stripped from the value; no interpolation.
+- ``KEY=VALUE`` lines, split on the first ``=``; surrounding whitespace is
+  stripped; the value is otherwise verbatim (no quote removal, no inline
+  comments, no interpolation).
 - Blank lines and lines starting with ``#`` are ignored.
 - Any other line is an error naming the file and line number.
 - ``os.environ`` is overlaid on top, so a shell export overrides the file and a
@@ -57,8 +58,6 @@ def _parse(text: str, path: Path) -> dict[str, str]:
         value = value.strip()
         if not key:
             raise ValueError(f"{path}: line {number} has an empty key: {raw!r}")
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
         values[key] = value
     return values
 

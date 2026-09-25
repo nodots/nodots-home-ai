@@ -19,12 +19,12 @@ init:
 	    echo "init: .env.example not found in $(CURDIR); cannot create $(ENV_FILE)" >&2; \
 	    exit 1; \
 	  fi; \
-	  cp .env.example $(ENV_FILE); \
-	  sed -i 's|^HOME_AI_DATA=.*|HOME_AI_DATA=$(abspath $(HOME_AI_DATA))|' $(ENV_FILE); \
-	  if ! grep -q '^HOME_AI_DATA=' $(ENV_FILE); then \
-	    echo "init: .env.example has no HOME_AI_DATA= line; $(ENV_FILE) is incomplete" >&2; \
+	  if ! grep -q '^HOME_AI_DATA=' .env.example; then \
+	    echo "init: .env.example has no HOME_AI_DATA= line; not writing $(ENV_FILE)" >&2; \
 	    exit 1; \
 	  fi; \
+	  sed 's|^HOME_AI_DATA=.*|HOME_AI_DATA=$(abspath $(HOME_AI_DATA))|' .env.example > $(ENV_FILE).tmp; \
+	  mv $(ENV_FILE).tmp $(ENV_FILE); \
 	  echo "init: wrote $(ENV_FILE) from .env.example"; \
 	fi
 

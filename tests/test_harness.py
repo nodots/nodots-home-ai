@@ -81,6 +81,7 @@ def test_load_env_parses_file(tmp_path, monkeypatch):
         "LAN_IP=192.168.1.10\n"
         "HA_URL=http://${LAN_IP}:8123\n"
         "EQUALS=a=b\n"
+        'QUOTED="kept"\n'
     )
 
     env = load_env(path)
@@ -90,6 +91,7 @@ def test_load_env_parses_file(tmp_path, monkeypatch):
     assert env["LAN_IP"] == "192.168.1.10"
     assert env["HA_URL"] == "http://${LAN_IP}:8123", "no interpolation"
     assert env["EQUALS"] == "a=b", "split on the first = only"
+    assert env["QUOTED"] == '"kept"', "values are taken verbatim; quotes are not stripped"
     assert "HA_TOKEN" not in env, "a commented-out line is not a key"
     assert env.path == path
 
@@ -261,6 +263,22 @@ def test_make_init_fails_without_env_example(tmp_path):
     assert not (root / ".env").exists()
 
 
+def test_make_init_example_without_home_ai_data_writes_no_env(tmp_path):
+    cwd = tmp_path / "cwd"
+    cwd.mkdir()
+    (cwd / ".env.example").write_text("TZ=UTC\n")
+    root = tmp_path / "root"
+    environ = _environ_without("HOME_AI_DATA")
+
+    first = _make(cwd, "init", f"HOME_AI_DATA={root}", environ=environ)
+    assert first.returncode != 0, first.stdout + first.stderr
+    assert "HOME_AI_DATA=" in first.stderr, first.stderr
+    assert not (root / ".env").exists(), "a failed init must not leave a partial .env behind"
+
+    second = _make(cwd, "init", f"HOME_AI_DATA={root}", environ=environ)
+    assert second.returncode != 0, "a retry must fail the same way, not pass on the leftover"
+
+
 def test_make_n_up_uses_env_file_under_default_root(tmp_path):
     environ = _environ_without("HOME_AI_DATA")
     environ["HOME"] = str(tmp_path)
@@ -325,6 +343,18 @@ def test_skip_guard_fails_session(tmp_path):
     assert result.returncode != 0, result.stdout + result.stderr
     assert "SKIPS ARE FAILURES: 1 skipped" in result.stdout, result.stdout
     assert "1 skipped" in result.stdout
+
+
+def test_skip_guard_line_stands_alone_when_quiet(tmp_path):
+    suite = _fresh_suite(tmp_path)
+    (suite / "test_skipper.py").write_text(
+        "import pytest\n\n\ndef test_skipped():\n    pytest.skip('deliberate skip')\n"
+    )
+
+    result = _run_pytest_in(suite, "-qq", environ=_environ_without("PYTEST_ADDOPTS"))
+
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "SKIPS ARE FAILURES: 1 skipped" in result.stdout.splitlines(), result.stdout
 
 
 def test_skip_guard_silent_without_skips(tmp_path):

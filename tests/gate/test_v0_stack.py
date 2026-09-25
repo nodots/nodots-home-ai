@@ -180,8 +180,25 @@ def assert_services(phase: str) -> None:
     log(f"{phase}: raw GET / status={raw.status_code} "
         f"Location={raw.headers.get('Location')!r}")
 
-    root = requests.get(f"{HA_URL}/", timeout=HTTP_TIMEOUT)
-    assert root.status_code == 200, f"{phase}: GET / returned {root.status_code}"
+    # GET / (no redirect-following) is either 200, or 302 to exactly
+    # /onboarding.html (HA not yet onboarded) and that page answers 200.
+    if raw.status_code == 200:
+        log(f"{phase}: GET / branch=200")
+    else:
+        assert raw.status_code == 302, (
+            f"{phase}: GET / returned {raw.status_code}, expected 200 or 302"
+        )
+        location = raw.headers.get("Location")
+        assert location == "/onboarding.html", (
+            f"{phase}: GET / 302 Location={location!r}, expected '/onboarding.html'"
+        )
+        onboarding = requests.get(
+            f"{HA_URL}/onboarding.html", timeout=HTTP_TIMEOUT, allow_redirects=False
+        )
+        assert onboarding.status_code == 200, (
+            f"{phase}: GET /onboarding.html returned {onboarding.status_code}"
+        )
+        log(f"{phase}: GET / branch=302->/onboarding.html (onboarding 200)")
 
     # The negative case: the API is up and refuses an unauthenticated caller.
     api = requests.get(f"{HA_URL}/api/", timeout=HTTP_TIMEOUT, allow_redirects=False)

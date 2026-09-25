@@ -175,6 +175,11 @@ def assert_services(phase: str) -> None:
     for port in PORTS:
         assert tcp_connects(port), f"{phase}: TCP connect to {HOST}:{port} failed"
 
+    # Recorded, not asserted: the raw response to GET / before any redirect.
+    raw = requests.get(f"{HA_URL}/", timeout=HTTP_TIMEOUT, allow_redirects=False)
+    log(f"{phase}: raw GET / status={raw.status_code} "
+        f"Location={raw.headers.get('Location')!r}")
+
     root = requests.get(f"{HA_URL}/", timeout=HTTP_TIMEOUT)
     assert root.status_code == 200, f"{phase}: GET / returned {root.status_code}"
 

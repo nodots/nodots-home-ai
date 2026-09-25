@@ -1,0 +1,5 @@
+pytest==9.1.1
+wyoming==1.10.2
+websockets==17.1
+requests==2.34.2
+ruff==0.16.9

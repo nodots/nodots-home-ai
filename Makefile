@@ -3,10 +3,48 @@ HOME_AI_DATA ?= $(HOME)/home-ai
 export HOME_AI_DATA
 PYTEST_ARGS ?=
 
-.PHONY: venv test gate lint
+# Paths are used unquoted so that `make -n` prints them verbatim; a data root
+# containing whitespace is not supported.
+COMPOSE := docker compose --env-file $(HOME_AI_DATA)/.env
+ENV_FILE := $(HOME_AI_DATA)/.env
+
+.PHONY: init venv up down ps logs pull test gate lint
+
+init:
+	mkdir -p $(HOME_AI_DATA)/{homeassistant,whisper,piper,ollama}
+	@if [ -f $(ENV_FILE) ]; then \
+	  echo "init: $(ENV_FILE) exists, leaving it untouched"; \
+	else \
+	  if [ ! -f .env.example ]; then \
+	    echo "init: .env.example not found in $(CURDIR); cannot create $(ENV_FILE)" >&2; \
+	    exit 1; \
+	  fi; \
+	  cp .env.example $(ENV_FILE); \
+	  sed -i 's|^HOME_AI_DATA=.*|HOME_AI_DATA=$(abspath $(HOME_AI_DATA))|' $(ENV_FILE); \
+	  if ! grep -q '^HOME_AI_DATA=' $(ENV_FILE); then \
+	    echo "init: .env.example has no HOME_AI_DATA= line; $(ENV_FILE) is incomplete" >&2; \
+	    exit 1; \
+	  fi; \
+	  echo "init: wrote $(ENV_FILE) from .env.example"; \
+	fi
 
 venv:
 	python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+up:
+	$(COMPOSE) up -d
+
+down:
+	$(COMPOSE) down
+
+ps:
+	$(COMPOSE) ps
+
+logs:
+	$(COMPOSE) logs
+
+pull:
+	$(COMPOSE) pull
 
 test:
 	.venv/bin/pytest -m "not gate" $(PYTEST_ARGS)

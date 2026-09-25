@@ -1,0 +1,57 @@
+# Source: docs/home-ai-server-setup.md section 2, with three deviations:
+#   - top-level `name: home-ai`, so every worktree addresses the same project;
+#   - bind mounts under ${HOME_AI_DATA} instead of ./<service>, so the data
+#     root lives outside any worktree;
+#   - TZ, the Whisper model and the Piper voice come from the env file.
+# The `:?` form makes a missing variable a hard failure in `docker compose config`.
+name: home-ai
+
+services:
+  homeassistant:
+    container_name: homeassistant
+    image: ghcr.io/home-assistant/home-assistant:stable
+    network_mode: host
+    privileged: true
+    restart: unless-stopped
+    stop_grace_period: 60s
+    environment:
+      TZ: ${TZ:?}
+    volumes:
+      - ${HOME_AI_DATA:?}/homeassistant:/config
+      - /etc/localtime:/etc/localtime:ro
+      - /run/dbus:/run/dbus:ro
+
+  whisper:
+    container_name: wyoming-whisper
+    image: rhasspy/wyoming-whisper
+    restart: unless-stopped
+    command:
+      - --model
+      - ${WHISPER_MODEL:?}
+      - --language
+      - en
+    ports:
+      - "10300:10300"
+    volumes:
+      - ${HOME_AI_DATA:?}/whisper:/data
+
+  piper:
+    container_name: wyoming-piper
+    image: rhasspy/wyoming-piper
+    restart: unless-stopped
+    command:
+      - --voice
+      - ${PIPER_VOICE:?}
+    ports:
+      - "10200:10200"
+    volumes:
+      - ${HOME_AI_DATA:?}/piper:/data
+
+  ollama:
+    container_name: ollama
+    image: ollama/ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ${HOME_AI_DATA:?}/ollama:/root/.ollama

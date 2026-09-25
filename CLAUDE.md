@@ -6,7 +6,7 @@ This repository stands up a local Home Assistant + Wyoming Whisper + Wyoming Pip
 
 ## Stack management
 
-`make up` is allowed and idempotent; you may run it repeatedly without side effects. Never run `make down` outside a gate—it stops the shared singleton stack that all workers depend on.
+`make up` is allowed and idempotent. Feature packages must never `make down`; only gates restart the shared singleton stack that all workers depend on.
 
 ## Data root and environment
 

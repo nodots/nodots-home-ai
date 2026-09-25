@@ -2,6 +2,14 @@
 
 ## What was done
 
+Initial delivery in PR #18, corrected after review to meet acceptance criterion 2.
+
+### Review correction (after first stamp)
+
+CLAUDE.md line 9 was corrected after review to include the literal string "never `make down`". Changed from "Never run `make down` outside a gate" to "Feature packages must never `make down`; only gates restart the shared singleton stack."
+
+### Initial delivery (met)
+
 All acceptance criteria met and delivered in PR #18:
 
 1. `.claude/worker-contract.md` copied byte-for-byte from the agentic-work-packages v1.2.1 skill's assets/worker-contract.md (verified with empty diff)

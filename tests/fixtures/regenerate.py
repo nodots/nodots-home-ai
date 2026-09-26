@@ -24,6 +24,7 @@ from helpers.wyoming_client import synthesize
 PHRASES = {
     "what-time-is-it.wav": "what time is it",
     "kitchen-light.wav": "turn on the kitchen light",
+    "capital-of-france.wav": "what is the capital of France",
 }
 
 

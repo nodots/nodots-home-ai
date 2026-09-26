@@ -6,9 +6,11 @@ WebSocket ``get_config``, ``http/config``, ``http/config/configure`` and
 ``http/config/promote``, and REST ``POST /api/config/core/check_config`` and
 ``GET /api/``, on one port, and records every call. The stub's configure and
 promote follow ``components/http/websocket_api.py:83-167`` and
-``components/http/config.py:367-409``; a restart drops the next few
-WebSocket connections and then comes up on the pending config (or on stable,
-if the pending one is cleared or failed to apply).
+``components/http/config.py:367-409``. A restart begins after configure's
+result has been sent and one more connection served; it drops the next few
+WebSocket connections, then reports ``STARTING`` (refusing configure with
+``not_running``) and comes up on the pending config (or on stable, if the
+pending one is cleared or failed to apply).
 
 The ``stack`` tests assert state only. They never send
 ``http/config/configure`` and never restart HA: the one live configure is a
@@ -72,6 +74,8 @@ NUC_STABLE = {
 TARGET_STABLE = {**NUC_STABLE, "use_x_forwarded_for": True, "trusted_proxies": list(TRUSTED_PROXIES)}
 # A restart drops this many WebSocket connections before HA answers again.
 DOWN_CONNECTIONS = 2
+# Then get_config reports STARTING this many times, and configure is refused meanwhile.
+STARTING_READS = 2
 
 
 def _now() -> str:
@@ -130,7 +134,12 @@ class StubHa:
         self.forwarded = forwarded
         self.revert_after = revert_after
         self.down = 0
+        self.starting = 0
+        self.restart_due = False
+        self.pre_restart = 0
         self.restarts = 0
+        # configure commands refused with not_running
+        self.refused = 0
         self.ws_calls: list[tuple[str, dict[str, Any]]] = []
         self.requests: list[tuple[str, str, dict[str, str]]] = []
         self._lock = threading.Lock()
@@ -165,6 +174,7 @@ class StubHa:
             def do_GET(self) -> None:
                 if self.path == "/api/websocket":
                     with stub._lock:
+                        stub.connection_opened()
                         dropped = stub.down > 0
                         if dropped:
                             stub.down -= 1
@@ -201,10 +211,26 @@ class StubHa:
 
     # -- WebSocket commands
 
+    def connection_opened(self) -> None:
+        """Start a requested restart once the connection after the configure one has been served.
+
+        Real HA sends configure's result first and restarts afterwards
+        (``websocket_api.py:136-139``), so one more read still sees the old
+        slot with the new pending config.
+        """
+        if not self.restart_due:
+            return
+        if self.pre_restart > 0:
+            self.pre_restart -= 1
+            return
+        self.restart_due = False
+        self._restart()
+
     def _restart(self) -> None:
-        """Apply a restart now and make the next connections fail, as a restarting HA does."""
+        """Restart: drop the next connections, then report STARTING and refuse configure for a while."""
         self.restarts += 1
         self.down = DOWN_CONNECTIONS
+        self.starting = STARTING_READS
         self.revert_at = None
         if self.pending is not None and self.pending["error"] is None:
             if self.restart_mode == "apply_failed":
@@ -222,7 +248,11 @@ class StubHa:
         with self._lock:
             self.ws_calls.append((kind, {k: v for k, v in message.items() if k not in ("id", "type")}))
             if kind == "get_config":
-                state = self.states.pop(0) if self.states else "RUNNING"
+                if self.starting > 0:
+                    self.starting -= 1
+                    state = "STARTING"
+                else:
+                    state = self.states.pop(0) if self.states else "RUNNING"
                 return True, {"state": state, "version": "2026.9.3"}
             if kind == "http/config":
                 return True, {
@@ -233,6 +263,10 @@ class StubHa:
                     "default": {},
                 }
             if kind == "http/config/configure":
+                if self.starting > 0:
+                    # websocket_api.py:115-122
+                    self.refused += 1
+                    return False, {"code": "not_running", "message": "current state: STARTING"}
                 return True, self._configure(message["config"])
             if kind == "http/config/promote":
                 if self.pending is None or self.pending["error"] is not None:
@@ -264,7 +298,8 @@ class StubHa:
         if self.configure_mode == "no_restart_pending":
             return {"restart": False}
         if restart:
-            self._restart()
+            self.restart_due = True
+            self.pre_restart = 1
         return {"restart": restart}
 
     # A minimal RFC 6455 server: text frames, masked client frames, close.
@@ -576,8 +611,9 @@ def test_stub_failed_verify_rolls_back_with_config_null(script, capsys):
     assert stub.pending is None
     assert stub.active == "stable"
     assert "trusted_proxies" not in stub.stable
-    # The last read the script made was the stable config it waited for.
-    assert stub.ws_types()[-1] == "http/config"
+    # The rollback saw its own restart begin and waited for HA to run again.
+    assert stub.restart_due is False
+    assert stub.starting == 0
 
 
 def test_stub_pending_that_fails_to_apply_rolls_back(script, capsys):
@@ -586,10 +622,16 @@ def test_stub_pending_that_fails_to_apply_rolls_back(script, capsys):
 
     assert code != 0
     assert "apply_failed" in err
+    assert "rolled back" in err
+    # The failure is seen while HA is still STARTING; the rollback's configure
+    # waits for RUNNING instead of being refused with not_running.
+    assert stub.refused == 0
     assert stub.configure_payloads() == [_wanted(NUC_STABLE), None]
     assert "http/config/promote" not in stub.ws_types()
     assert stub.pending is None
     assert stub.active == "stable"
+    assert stub.restarts == 2
+    assert stub.starting == 0
 
 
 def test_stub_revert_too_close_rolls_back_before_verifying(script, capsys):
@@ -645,11 +687,15 @@ def _forwarded_status(host: str) -> int:
     """Status of ``GET http://<host>:<HA port>/api/`` with ``X-Forwarded-For``; the token stays here."""
     env = load_env()
     port = urlsplit(require(env, "HA_URL")).port or 8123
-    response = requests.get(
-        f"http://{host}:{port}/api/",
-        headers={"Authorization": f"Bearer {require(env, 'HA_TOKEN')}", "X-Forwarded-For": FORWARDED_FOR},
-        timeout=30,
-    )
+    try:
+        response = requests.get(
+            f"http://{host}:{port}/api/",
+            headers={"Authorization": f"Bearer {require(env, 'HA_TOKEN')}", "X-Forwarded-For": FORWARDED_FOR},
+            timeout=30,
+        )
+    except requests.RequestException as err:
+        # The chain is dropped: urllib3's frames hold the headers as arguments.
+        raise RuntimeError(f"GET http://{host}:{port}/api/: {type(err).__name__}") from None
     return response.status_code
 
 

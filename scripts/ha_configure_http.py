@@ -28,15 +28,17 @@ Steps:
    of ``restart: false`` is re-read: ``pending`` null means nothing changed
    (``updated: false``); anything else is rolled back.
 5. Poll ``http/config`` until ``active_config_type`` is ``pending`` and
-   ``pending`` is the config just stored (same contents, the same
+   ``pending`` is the config just stored (the two keys, the same
    ``created_at`` throughout, no ``error``). Until HA is back, the bound is
    ``RESTART_WAIT_SECONDS``; from then on it is ``revert_at`` minus
    ``REVERT_MARGIN_SECONDS``.
-6. ``GET <url>/api/`` with the token and ``X-Forwarded-For: 203.0.113.7`` must
-   return 200; then ``http/config/promote``; then ``pending`` and ``revert_at``
+6. Wait, within that deadline, for ``state: RUNNING``. ``GET
+   http://127.0.0.1:<port of --url>/api/`` with the token and
+   ``X-Forwarded-For: 203.0.113.7`` must return 200; then ``http/config/promote``; then ``pending`` and ``revert_at``
    must be null and ``stable`` must hold the two keys.
 7. Any failure from step 4 on sends ``http/config/configure`` with
-   ``{"config": null}`` (clears ``pending`` and restarts onto ``stable``),
+   ``{"config": null}`` (clears ``pending`` and restarts onto ``stable``;
+   retried while HA is not running, since HA refuses it then),
    waits up to ``RESTART_WAIT_SECONDS`` for ``active_config_type: stable``
    with no ``pending``, reports and exits non-zero. The five-minute timer is
    never relied on: HA schedules it only after a restart that happened.
@@ -84,6 +86,7 @@ import sys
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import requests
 
@@ -97,6 +100,8 @@ FORWARDED_FOR = "203.0.113.7"
 META_KEYS = ("created_at", "error", "error_message")
 CHECK_CONFIG_PATH = "/api/config/core/check_config"
 API_PATH = "/api/"
+LOOPBACK = "127.0.0.1"
+DEFAULT_PORT = 8123
 RUNNING = "RUNNING"
 
 RUNNING_WAIT_SECONDS = 300.0
@@ -152,6 +157,17 @@ def wait_running(client: HaClient, wait: float) -> None:
             return
         if time.monotonic() >= deadline:
             raise TimeoutError(f"Home Assistant not {RUNNING} after {wait:.0f} s (state={state!r})")
+        time.sleep(POLL_SECONDS)
+
+
+def wait_restart_begins(client: HaClient, deadline: float) -> None:
+    """Poll ``get_config`` until HA is unreachable or not ``RUNNING``; raise at ``deadline``."""
+    while True:
+        config = _poll_ws(client, "get_config")
+        if config is None or config.get("state") != RUNNING:
+            return
+        if time.monotonic() >= deadline:
+            raise ConfigureFailed("rollback: the restart it requested was never seen to begin")
         time.sleep(POLL_SECONDS)
 
 
@@ -230,7 +246,12 @@ def wait_pending_active(client: HaClient, wanted: dict) -> tuple[dict, float]:
         if current is not None:
             pending = current.get("pending")
             last = (current.get("active_config_type"), pending and pending.get("created_at"))
-            if pending is None or strip_meta(pending) != wanted:
+            sent = (
+                pending is not None
+                and pending.get("use_x_forwarded_for") is True
+                and pending.get("trusted_proxies") == wanted["trusted_proxies"]
+            )
+            if not sent:
                 raise ConfigureFailed(f"the pending config is gone or not the one sent (active={last[0]!r})")
             if pending.get("error") is not None:
                 raise ConfigureFailed(
@@ -262,10 +283,15 @@ def wait_pending_active(client: HaClient, wanted: dict) -> tuple[dict, float]:
 
 
 def forwarded_status(url: str, token: str) -> int:
-    """Status of ``GET <url>/api/`` sent as if by a proxy for ``FORWARDED_FOR``."""
+    """Status of ``GET http://127.0.0.1:<port of url>/api/`` sent as if by a proxy for ``FORWARDED_FOR``.
+
+    The request goes to the IPv4 loopback address whatever host ``url`` names,
+    so the peer HA sees is the local proxy's own address.
+    """
+    port = urlsplit(url).port or DEFAULT_PORT
     try:
         response = requests.get(
-            url.rstrip("/") + API_PATH,
+            f"http://{LOOPBACK}:{port}{API_PATH}",
             headers={"Authorization": f"Bearer {token}", "X-Forwarded-For": FORWARDED_FOR},
             timeout=POLL_REQUEST_TIMEOUT,
         )
@@ -281,7 +307,9 @@ def _before(deadline: float, what: str) -> None:
 
 
 def verify_and_promote(client: HaClient, token: str, deadline: float) -> dict:
-    """Step 6."""
+    """Step 6, once HA has finished starting on the pending config."""
+    _before(deadline, "Home Assistant was running")
+    wait_running(client, deadline - time.monotonic())
     _before(deadline, "the forwarded-header check")
     status = forwarded_status(client.url, token)
     _log(f"GET {API_PATH} with X-Forwarded-For: {FORWARDED_FOR} -> {status}")
@@ -308,16 +336,44 @@ def verify_and_promote(client: HaClient, token: str, deadline: float) -> dict:
 
 
 def rollback(client: HaClient) -> None:
-    """Step 7: clear the pending config, restart onto stable and wait for it."""
-    result = _ws(client, "http/config/configure", config=None)
+    """Step 7: clear the pending config, restart onto stable and wait for it.
+
+    HA refuses ``http/config/configure`` unless it is running
+    (``websocket_api.py:115-122``), and the failure being rolled back may have
+    come mid-restart, so the command is retried until HA is running and
+    accepts it, within ``RESTART_WAIT_SECONDS``.
+    """
+    deadline = time.monotonic() + RESTART_WAIT_SECONDS
+    result = None
+    while result is None:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ConfigureFailed(f"rollback: configure not accepted within {RESTART_WAIT_SECONDS:.0f} s")
+        wait_running(client, remaining)
+        try:
+            result = _ws(client, "http/config/configure", config=None)
+        except HaConnectionError as err:
+            _log(f"rollback: configure not delivered ({err}); retrying")
+        except HaCommandError as err:
+            if "not_running" not in str(err):
+                raise
+            _log("rollback: Home Assistant is not running yet; retrying")
+        if result is None:
+            time.sleep(POLL_SECONDS)
     _log(f"rollback: configure {{\"config\": null}} -> {result!r}")
     deadline = time.monotonic() + RESTART_WAIT_SECONDS
+    if isinstance(result, dict) and result.get("restart") is True:
+        # HA may already report stable (the failure came before its first
+        # restart); wait to see the restart this call triggered begin, so the
+        # stable read below is taken after it.
+        wait_restart_begins(client, deadline)
     last = None
     while True:
         current = _poll_ws(client, "http/config")
         if current is not None:
             last = (current.get("active_config_type"), current.get("pending") is None)
             if last == ("stable", True):
+                wait_running(client, max(0.0, deadline - time.monotonic()))
                 _log("rollback: running on the stable config, no pending config")
                 return
         if time.monotonic() >= deadline:
@@ -361,7 +417,7 @@ def configure(client: HaClient, token: str) -> dict:
             raise ConfigureFailed(f"configure returned {result!r} but a pending config is stored")
         _, deadline = wait_pending_active(client, wanted)
         return _outcome(verify_and_promote(client, token, deadline), updated=True, restarted=True)
-    except Exception as err:  # noqa: BLE001 - any failure after configure is rolled back
+    except (Exception, KeyboardInterrupt) as err:  # noqa: BLE001 - any failure after configure is rolled back
         _log(f"failed after configure: {type(err).__name__}: {_redact(str(err), token)}; rolling back")
         try:
             rollback(client)

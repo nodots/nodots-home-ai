@@ -20,7 +20,13 @@ ENV_EXAMPLE = REPO_ROOT / ".env.example"
 # Every key compose.yaml interpolates with the `:?` form. Removed from the
 # subprocess environment so the shell cannot mask a gap in the env file
 # (Compose precedence: shell > env-file).
-REQUIRED_KEYS = ("HOME_AI_DATA", "TZ", "WHISPER_MODEL", "PIPER_VOICE")
+REQUIRED_KEYS = (
+    "HOME_AI_DATA",
+    "TZ",
+    "WHISPER_STT_LIBRARY",
+    "WHISPER_MODEL",
+    "PIPER_VOICE",
+)
 
 # Compose resolves these from the shell as well; cleared for the same reason.
 COMPOSE_SHELL_KEYS = ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES")
@@ -86,6 +92,15 @@ def run_config(env_file: Path) -> subprocess.CompletedProcess[str]:
     )
 
 
+def example_values() -> dict[str, str]:
+    """``KEY=VALUE`` assignments in .env.example, split on the first ``=``."""
+    return dict(
+        line.split("=", 1)
+        for line in ENV_EXAMPLE.read_text().splitlines()
+        if line and not line.startswith("#") and "=" in line
+    )
+
+
 @pytest.fixture(scope="module")
 def data_root(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return tmp_path_factory.mktemp("home-ai-data")
@@ -146,6 +161,20 @@ def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
                 )
     expected = {str(data_root / name) for name in DOC_SERVICES}
     assert seen_under_root == expected
+
+
+def test_whisper_command_from_env(config: dict) -> None:
+    values = example_values()
+    command = config["services"]["whisper"]["command"]
+    print(f"whisper command: {command}")
+    assert command == [
+        "--stt-library",
+        values["WHISPER_STT_LIBRARY"],
+        "--model",
+        values["WHISPER_MODEL"],
+        "--language",
+        "en",
+    ]
 
 
 @pytest.mark.parametrize("missing", REQUIRED_KEYS)

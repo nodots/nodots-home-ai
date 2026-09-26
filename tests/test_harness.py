@@ -333,11 +333,12 @@ def test_make_n_ca_copies_root_certificate_and_prints_fingerprint(tmp_path):
     environ["HOME"] = str(tmp_path)
     root = f"{tmp_path}/home-ai"
 
-    result = _make(REPO, "-n", "ca", environ=environ)
+    # `make -C` (and a nested make, as under `make test`) would add
+    # "make[N]: Entering/Leaving directory" lines around the recipe.
+    result = _make(REPO, "--no-print-directory", "-n", "ca", environ=environ)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    # `make -C` adds "make: Entering/Leaving directory" lines around the recipe.
-    lines = [line.strip() for line in result.stdout.splitlines() if not line.startswith("make:")]
+    lines = [line.strip() for line in result.stdout.splitlines()]
     copy = (
         f"docker compose --env-file {root}/.env cp "
         f"caddy:/data/caddy/pki/authorities/local/root.crt {root}/caddy-root.crt"

@@ -13,8 +13,9 @@ context that trusts ``${HOME_AI_DATA}/caddy-root.crt`` and nothing else.
 A connection from the host to its own LAN address travels over the loopback
 interface, so this proves Caddy's binding and certificate, not ufw.
 
-No test holds the token in a local variable or prints a value read from the
-env file or from ``docker compose config``.
+No test holds the token in a plain local variable or prints it, and no test
+prints ``docker compose config`` output. The ``PROXY_HOSTS`` entries are
+printed: they are the addresses under test, not secrets.
 """
 
 import asyncio
@@ -176,7 +177,11 @@ def test_https_serves_ha_frontend(hosts: list[str], pinned: ssl.SSLContext, ha_i
 
 @pytest.mark.stack
 def test_verification_fails_without_the_ca(hosts: list[str]) -> None:
-    """The system trust store alone does not trust Caddy's root (``skip_install_trust``)."""
+    """With the host's system trust store and not caddy-root.crt, verification fails.
+
+    A refused connection raises ``ConnectionRefusedError`` and a name mismatch
+    has another verify code, so neither passes this test.
+    """
     system = ssl.create_default_context()
     for host in hosts:
         with pytest.raises(ssl.SSLCertVerificationError) as excinfo:
@@ -243,7 +248,9 @@ def test_running_caddyfile_matches_compose(data_root: Path) -> None:
         (i + 1 for i, (a, b) in enumerate(zip(expected_lines, running_lines)) if a != b),
         None,
     )
-    assert running == expected, (
+    # A bare name, not the comparison: pytest's assertion rewriting would print both texts.
+    same = running == expected
+    assert same, (
         f"running Caddyfile differs from compose config: {len(running_lines)} vs "
         f"{len(expected_lines)} lines, first differing line {first_diff}; "
         f"recreate with `docker compose up -d --force-recreate caddy`"

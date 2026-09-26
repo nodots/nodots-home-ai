@@ -144,6 +144,14 @@ def test_ports_and_host_network(config: dict) -> None:
     assert "ports" not in homeassistant, "host networking publishes no ports"
 
 
+@pytest.mark.parametrize("service", ["whisper", "piper", "ollama"])
+def test_ports_published_on_loopback_only(config: dict, service: str) -> None:
+    """Home Assistant (host network) and the tests reach these at 127.0.0.1;
+    any other host_ip, or none (0.0.0.0 and [::]), opens them to the LAN."""
+    host_ips = [p.get("host_ip") for p in config["services"][service]["ports"]]
+    assert host_ips == ["127.0.0.1"], f"{service} host_ip: {host_ips}"
+
+
 def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
     prefix = str(data_root) + os.sep
     seen_under_root = set()

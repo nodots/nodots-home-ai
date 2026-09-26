@@ -20,7 +20,7 @@ All scripts are idempotent.
 
 - Docker Engine (not Docker Desktop) with Compose v2, and your user in the `docker` group
 - Python 3.12 with `venv`
-- About 20 GB free disk: images about 16 GB, plus the qwen3:8b model at 5.2 GB
+- At least 25 GB free disk: about 15.7 GB of images and the 5.2 GB qwen3:8b model, plus headroom for Home Assistant data and the Whisper and Piper models.
 - A browser for Home Assistant onboarding
 - No GPU is required. The stack runs CPU-only.
 

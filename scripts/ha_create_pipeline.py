@@ -2,7 +2,8 @@
 """Create the ``Local`` Assist pipeline (Wyoming STT -> HA agent -> Wyoming TTS) and prefer it.
 
 Selects the STT and TTS engines from the entity registry: exactly one ``stt.*``
-and exactly one ``tts.*`` whose registry ``platform`` is ``wyoming``. Any other
+and exactly one ``tts.*`` whose registry ``platform`` is ``wyoming`` and which is not
+disabled (``disabled_by`` is null). Any other
 engine (for example ``tts.google_translate_en_com``, platform
 ``google_translate``) is never a candidate. Zero or several candidates in
 either domain is an error, and no pipeline command is sent.
@@ -39,12 +40,13 @@ Verified against home-assistant/core tag 2026.9.3
 import argparse
 import asyncio
 import sys
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
 from helpers.env import load_env, require
-from helpers.ha_client import HaClient
+from helpers.ha_client import HaClient, HaCommandError
 
 PIPELINE_NAME = "Local"
 PLATFORM = "wyoming"
@@ -52,6 +54,7 @@ CONVERSATION_ENGINE = "conversation.home_assistant"
 LANGUAGE = "en"
 TTS_LANGUAGE = "en_US"
 PREFIX = "assist_pipeline/pipeline"
+ENGINE_WAIT_SECONDS = 30
 
 
 class SelectionError(RuntimeError):
@@ -63,7 +66,8 @@ def select_engines(registry: list[dict]) -> tuple[str, str]:
     found: dict[str, list[str]] = {"stt": [], "tts": []}
     for item in registry:
         domain = item["entity_id"].split(".", 1)[0]
-        if domain in found and item.get("platform") == PLATFORM:
+        # A disabled entity has no engine behind it; it is neither a candidate nor ambiguity.
+        if domain in found and item.get("platform") == PLATFORM and item.get("disabled_by") is None:
             found[domain].append(item["entity_id"])
     problems = [
         f"expected exactly one {domain}.* entity with platform {PLATFORM!r}, found {len(ids)}: {sorted(ids)}"
@@ -95,11 +99,31 @@ def call(client: HaClient, type: str, **payload) -> object:
     return asyncio.run(client.ws_call(type, **payload))
 
 
+def engine_voices(client: HaClient, tts_engine: str) -> list[dict]:
+    """``tts/engine/voices`` for ``TTS_LANGUAGE``, waiting while the engine is not loaded yet.
+
+    A freshly created Wyoming entry lists its entity in the registry before the
+    TTS platform has loaded it; until then HA answers ``not_found``
+    (``homeassistant/components/tts/__init__.py:1489-1495``). Any other error, or
+    ``not_found`` past the deadline, is raised.
+    """
+    deadline = time.monotonic() + ENGINE_WAIT_SECONDS
+    while True:
+        try:
+            result = call(client, "tts/engine/voices", engine_id=tts_engine, language=TTS_LANGUAGE)
+        except HaCommandError as err:
+            if "not_found" not in str(err) or time.monotonic() >= deadline:
+                raise
+            time.sleep(1)
+            continue
+        return result["voices"] or []
+
+
 def ensure_pipeline(client: HaClient, voice: str) -> str:
     stt_engine, tts_engine = select_engines(call(client, "config/entity_registry/list"))
     print(f"engines: stt={stt_engine} tts={tts_engine}", file=sys.stderr)
 
-    voices = call(client, "tts/engine/voices", engine_id=tts_engine, language=TTS_LANGUAGE)["voices"] or []
+    voices = engine_voices(client, tts_engine)
     voice_ids = [item["voice_id"] for item in voices]
     if voice not in voice_ids:
         raise SelectionError(f"{tts_engine} has no voice {voice!r} for {TTS_LANGUAGE}; it offers {voice_ids}")
@@ -117,7 +141,11 @@ def ensure_pipeline(client: HaClient, voice: str) -> str:
         pipeline_id = existing[0]["id"]
         drift = {k: (existing[0].get(k), v) for k, v in wanted.items() if existing[0].get(k) != v}
         if drift:
-            call(client, f"{PREFIX}/update", pipeline_id=pipeline_id, **wanted)
+            # HA rebuilds the item from the update data alone
+            # (assist_pipeline/pipeline.py:1956-1958), so carry over the one
+            # optional field this script does not own.
+            keep = {"prefer_local_intents": existing[0].get("prefer_local_intents", False)}
+            call(client, f"{PREFIX}/update", pipeline_id=pipeline_id, **wanted, **keep)
             print(f"updated {pipeline_id}: {drift}", file=sys.stderr)
         else:
             print(f"exists {pipeline_id}", file=sys.stderr)
@@ -131,7 +159,10 @@ def ensure_pipeline(client: HaClient, voice: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--url", help="Home Assistant base URL (overrides HA_URL)")
-    parser.add_argument("--token", help="long-lived access token (overrides HA_TOKEN)")
+    parser.add_argument(
+        "--token",
+        help="long-lived access token (overrides HA_TOKEN; visible in the process list, so prefer the env file)",
+    )
     args = parser.parse_args(argv)
 
     try:

@@ -80,6 +80,8 @@ Gates restart the stack. Never run `make down` or a gate while something else us
 - **V1**: speech in, HA answers, speech out, over the WebSocket API, with three refusal checks.
 - **V2**: the Ollama model persists across restart.
 
+Running `make gate` takes about a minute and restarts the stack three times, once per gate; the V3 walkthrough measured 54.65 s. pytest prints no output for a gate until that gate finishes, which can make the run appear stalled for about 20 s at a time. Use `make gate PYTEST_ARGS="-s"` to see each gate's phase log live.
+
 ## Corrections to the setup doc
 
 The frozen document `docs/home-ai-server-setup.md` describes the original manual setup. These differences apply here:
@@ -94,6 +96,7 @@ The frozen document `docs/home-ai-server-setup.md` describes the original manual
 
 - `tiny-int8` Whisper transcribes Piper's replies poorly; "7:42 PM" came back as "740 2PM". Move to a larger model as the doc's section 10 suggests.
 - The time question returns `action_done`, not `query_answer`, on HA 2026.9.3.
+- Every test run prints a `DeprecationWarning` for `audioop` from the `wyoming` package (1.10.2, `wyoming/audio.py:12`), and the warning is harmless. The `wyoming` package imports `audioop` inside a `try` and falls back to its bundled `pyaudioop` when the import fails (`wyoming/audio.py:10-14`), so Python 3.13, which removes `audioop`, does not break it.
 
 ## Next: the router
 

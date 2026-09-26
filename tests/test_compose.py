@@ -26,16 +26,18 @@ REQUIRED_KEYS = (
     "WHISPER_STT_LIBRARY",
     "WHISPER_MODEL",
     "PIPER_VOICE",
+    "PROXY_HOSTS",
 )
 
 # Compose resolves these from the shell as well; cleared for the same reason.
 COMPOSE_SHELL_KEYS = ("COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES")
 
-DOC_SERVICES = {
+SERVICES = {
     "homeassistant": "homeassistant",
     "whisper": "wyoming-whisper",
     "piper": "wyoming-piper",
     "ollama": "ollama",
+    "caddy": "caddy",
 }
 
 # Host paths the doc mounts verbatim; the only bind sources allowed outside
@@ -125,10 +127,10 @@ def published_ports(service: dict) -> set[tuple[str, int]]:
     return {(p["published"], p["target"]) for p in service.get("ports", [])}
 
 
-def test_four_services_named_as_doc(config: dict) -> None:
+def test_services_and_container_names(config: dict) -> None:
     assert config["name"] == "home-ai"
-    assert set(config["services"]) == set(DOC_SERVICES)
-    for service, container_name in DOC_SERVICES.items():
+    assert set(config["services"]) == set(SERVICES)
+    for service, container_name in SERVICES.items():
         assert config["services"][service]["container_name"] == container_name
 
 
@@ -167,7 +169,7 @@ def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
                     f"{service_name}: bind {source} is outside HOME_AI_DATA "
                     f"and is not a doc host path"
                 )
-    expected = {str(data_root / name) for name in DOC_SERVICES}
+    expected = {str(data_root / name) for name in SERVICES}
     assert seen_under_root == expected
 
 
@@ -201,3 +203,48 @@ def test_missing_env_fails_loudly(
         f"config succeeded without {missing}\nstdout:\n{result.stdout}"
     )
     assert missing in result.stderr, f"stderr does not name {missing}:\n{result.stderr}"
+
+
+CADDYFILE_TARGET = "/etc/caddy/Caddyfile"
+
+
+def caddyfile(config: dict) -> str:
+    """The inline Caddyfile as Caddy reads it: Compose renders a literal ``$`` as ``$$``."""
+    mounts = config["services"]["caddy"].get("configs", [])
+    sources = [m["source"] for m in mounts if m.get("target") == CADDYFILE_TARGET]
+    assert len(sources) == 1, f"caddy mounts {CADDYFILE_TARGET} {len(sources)} times"
+    top_level = config["configs"][sources[0]]
+    assert "content" in top_level and "file" not in top_level, (
+        f"config {sources[0]} is not inline content: keys {sorted(top_level)}"
+    )
+    return top_level["content"].replace("$$", "$")
+
+
+def test_caddy_service(config: dict, data_root: Path) -> None:
+    caddy = config["services"]["caddy"]
+    assert caddy["image"] == "caddy:2.11.4"
+    assert caddy["network_mode"] == "host"
+    assert caddy["restart"] == "unless-stopped"
+    assert "ports" not in caddy, "host networking publishes no ports"
+    binds = {(v["source"], v["target"]) for v in caddy["volumes"] if v["type"] == "bind"}
+    assert binds == {(str(data_root / "caddy"), "/data")}
+
+
+def test_caddyfile_inline(config: dict) -> None:
+    lines = [line.strip() for line in caddyfile(config).splitlines()]
+    for directive in (
+        "admin off",
+        "skip_install_trust",
+        "auto_https disable_redirects",
+        "protocols h1 h2",
+        "tls internal",
+        "reverse_proxy 127.0.0.1:8123",
+    ):
+        assert directive in lines, f"Caddyfile lacks the line {directive!r}"
+
+
+def test_caddyfile_site_is_proxy_hosts(config: dict) -> None:
+    """The site address is PROXY_HOSTS verbatim, interpolated by Compose."""
+    expected = example_values()["PROXY_HOSTS"]
+    lines = [line.strip() for line in caddyfile(config).splitlines()]
+    assert f"{expected} {{" in lines, "Caddyfile has no site block for PROXY_HOSTS"

@@ -17,7 +17,7 @@ MAKEFILE = REPO / "Makefile"
 PYTEST_INI = REPO / "pytest.ini"
 CONFTEST = REPO / "tests" / "conftest.py"
 
-DATA_DIRS = ("homeassistant", "whisper", "piper", "ollama")
+DATA_DIRS = ("homeassistant", "whisper", "piper", "ollama", "caddy")
 
 
 def _environ_without(*keys: str) -> dict[str, str]:
@@ -326,6 +326,24 @@ def test_make_n_compose_verbs(tmp_path, target, tail):
     assert result.returncode == 0, result.stdout + result.stderr
     expected = f"docker compose --env-file {tmp_path}/home-ai/.env {tail}"
     assert any(line.strip() == expected for line in result.stdout.splitlines()), result.stdout
+
+
+def test_make_n_ca_copies_root_certificate_and_prints_fingerprint(tmp_path):
+    environ = _environ_without("HOME_AI_DATA")
+    environ["HOME"] = str(tmp_path)
+    root = f"{tmp_path}/home-ai"
+
+    result = _make(REPO, "-n", "ca", environ=environ)
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line.strip() for line in result.stdout.splitlines()]
+    copy = (
+        f"docker compose --env-file {root}/.env cp "
+        f"caddy:/data/caddy/pki/authorities/local/root.crt {root}/caddy-root.crt"
+    )
+    fingerprint = f"openssl x509 -in {root}/caddy-root.crt -noout -fingerprint -sha256"
+    assert lines == [copy, fingerprint], result.stdout
+    assert ".key" not in result.stdout, "make ca must not touch a private key"
 
 
 def test_make_n_test_and_gate_append_pytest_args(tmp_path):

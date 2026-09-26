@@ -485,7 +485,7 @@ def test_v1_voice_speech_to_ha_to_speech(redacted_env: RedactedEnv, token: _Secr
     assert one(events, "run-start")["data"]["pipeline"] == local_id
 
     stt_text = one(events, "stt-end")["data"]["stt_output"]["text"]
-    assert "time" in stt_text.lower(), f"stt-end text {stt_text!r} does not contain 'time'"
+    assert "time" in stt_text,f"stt-end text {stt_text!r} does not contain 'time'"
 
     response = one(events, "intent-end")["data"]["intent_output"]["response"]
     log(f"positive intent-end response: {json.dumps(response)}")

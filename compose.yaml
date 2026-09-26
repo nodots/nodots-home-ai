@@ -2,7 +2,8 @@
 #   - top-level `name: home-ai`, so every worktree addresses the same project;
 #   - bind mounts under ${HOME_AI_DATA} instead of ./<service>, so the data
 #     root lives outside any worktree;
-#   - TZ, the Whisper model and the Piper voice come from the env file.
+#   - TZ, the Whisper model and the Piper voice come from the env file;
+#   - a `caddy` service (not in the doc) proxies HTTPS to Home Assistant.
 # The `:?` form makes a missing variable a hard failure in `docker compose config`.
 name: home-ai
 
@@ -57,3 +58,37 @@ services:
       - "127.0.0.1:11434:11434"
     volumes:
       - ${HOME_AI_DATA:?}/ollama:/root/.ollama
+
+  # HTTPS front end for Home Assistant on 443, certificates from Caddy's local
+  # CA (`make ca` exports its root). The Caddyfile is inline below so no bind
+  # mount points into a worktree. Compose does not recreate the container when
+  # only the inline content changes: run
+  # `docker compose up -d --force-recreate caddy` after editing it.
+  caddy:
+    container_name: caddy
+    image: caddy:2.11.4
+    network_mode: host
+    restart: unless-stopped
+    configs:
+      - source: caddyfile
+        target: /etc/caddy/Caddyfile
+    volumes:
+      - ${HOME_AI_DATA:?}/caddy:/data
+
+# Compose interpolates `${...}` in this content; a literal `$` is written `$$`.
+configs:
+  caddyfile:
+    content: |
+      {
+        admin off
+        skip_install_trust
+        auto_https disable_redirects
+        servers {
+          protocols h1 h2
+        }
+      }
+
+      ${PROXY_HOSTS:?} {
+        tls internal
+        reverse_proxy 127.0.0.1:8123
+      }

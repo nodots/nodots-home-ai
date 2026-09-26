@@ -8,10 +8,12 @@ PYTEST_ARGS ?=
 COMPOSE := docker compose --env-file $(HOME_AI_DATA)/.env
 ENV_FILE := $(HOME_AI_DATA)/.env
 
-.PHONY: init venv up down ps logs pull test gate lint
+CA_ROOT := $(HOME_AI_DATA)/caddy-root.crt
+
+.PHONY: init venv up down ps logs pull ca test gate lint
 
 init:
-	mkdir -p $(HOME_AI_DATA)/{homeassistant,whisper,piper,ollama}
+	mkdir -p $(HOME_AI_DATA)/{homeassistant,whisper,piper,ollama,caddy}
 	@if [ -f $(ENV_FILE) ]; then \
 	  echo "init: $(ENV_FILE) exists, leaving it untouched"; \
 	else \
@@ -45,6 +47,12 @@ logs:
 
 pull:
 	$(COMPOSE) pull
+
+# Export Caddy's local root certificate (the public certificate only) for
+# installing on each device, and print its fingerprint to compare there.
+ca:
+	$(COMPOSE) cp caddy:/data/caddy/pki/authorities/local/root.crt $(CA_ROOT)
+	openssl x509 -in $(CA_ROOT) -noout -fingerprint -sha256
 
 test:
 	.venv/bin/pytest -m "not gate" $(PYTEST_ARGS)

@@ -336,7 +336,8 @@ def test_make_n_ca_copies_root_certificate_and_prints_fingerprint(tmp_path):
     result = _make(REPO, "-n", "ca", environ=environ)
 
     assert result.returncode == 0, result.stdout + result.stderr
-    lines = [line.strip() for line in result.stdout.splitlines()]
+    # `make -C` adds "make: Entering/Leaving directory" lines around the recipe.
+    lines = [line.strip() for line in result.stdout.splitlines() if not line.startswith("make:")]
     copy = (
         f"docker compose --env-file {root}/.env cp "
         f"caddy:/data/caddy/pki/authorities/local/root.crt {root}/caddy-root.crt"

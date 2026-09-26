@@ -8,7 +8,14 @@ One ordered sequence against the host-wide singleton stack:
     -> TTS URL fetched (MP3) -> decoded by the HA container's ffmpeg -> Whisper
     transcribes it -> negative 1 (run on an unauthenticated socket) ->
     negative 2 (unknown pipeline id) -> negative 3 (kitchen-light.wav: error
-    response, still spoken) -> `Local` still preferred
+    response, still spoken) -> `Local` unchanged
+
+`Local` unchanged means: exactly one pipeline is named `Local`, its
+`conversation_engine` is `conversation.home_assistant`, its `stt_engine` and
+`tts_engine` are the one enabled `stt.*` and `tts.*` entity whose entity-registry
+`platform` is `wyoming` (each with a state that is not `unavailable`), and its
+`prefer_local_intents` is false. Which pipeline is preferred is not asserted:
+V1's runs pass `Local`'s id explicitly.
 
 The stack is left running at the end. Readiness is a bounded poll; once it is
 reached every assertion is made once, with no retry. Assertions are on
@@ -85,6 +92,8 @@ OLLAMA_URL = f"http://localhost:{OLLAMA_PORT}"
 CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
 
 PIPELINE_NAME = "Local"
+CONVERSATION_ENGINE = "conversation.home_assistant"
+ENGINE_PLATFORM = "wyoming"
 UNKNOWN_PIPELINE = "does-not-exist"
 SAMPLE_RATE = 16_000
 CHUNK_BYTES = 2048
@@ -217,6 +226,47 @@ def pipelines(token: _Secret) -> dict:
 
 def local_pipelines(listing: dict) -> list[dict]:
     return [p for p in listing["pipelines"] if p["name"] == PIPELINE_NAME]
+
+
+def wyoming_engines(token: _Secret, ha: HaClient) -> dict[str, str]:
+    """Return {"stt": id, "tts": id}: the one enabled, live ``wyoming`` entity of each domain."""
+    registry = ws_command(token, {"type": "config/entity_registry/list"})
+    found: dict[str, list[str]] = {"stt": [], "tts": []}
+    for item in registry:
+        domain = item["entity_id"].split(".", 1)[0]
+        if domain in found and item.get("platform") == ENGINE_PLATFORM and item.get("disabled_by") is None:
+            found[domain].append(item["entity_id"])
+    assert all(len(ids) == 1 for ids in found.values()), (
+        f"expected exactly one enabled {ENGINE_PLATFORM} stt.* and tts.* entity, found {found}"
+    )
+    engines = {domain: ids[0] for domain, ids in found.items()}
+    for entity_id in engines.values():
+        state = ha.get(f"/api/states/{entity_id}")["state"]
+        assert state != "unavailable", f"{entity_id} is unavailable"
+    return engines
+
+
+def assert_local_unchanged(token: _Secret, ha: HaClient, listing: dict, local_id: str | None = None) -> dict:
+    """Assert `Local` is still the offline pipeline (see the module docstring); return it."""
+    found = local_pipelines(listing)
+    assert len(found) == 1, f"expected one {PIPELINE_NAME!r} pipeline, got {len(found)}"
+    local = found[0]
+    if local_id is not None:
+        assert local["id"] == local_id, f"{PIPELINE_NAME!r} id is {local['id']!r}, was {local_id!r}"
+    assert local["conversation_engine"] == CONVERSATION_ENGINE, (
+        f"{PIPELINE_NAME!r} conversation_engine is {local['conversation_engine']!r}, want {CONVERSATION_ENGINE!r}"
+    )
+    engines = wyoming_engines(token, ha)
+    assert local["stt_engine"] == engines["stt"], (
+        f"{PIPELINE_NAME!r} stt_engine is {local['stt_engine']!r}, want {engines['stt']!r}"
+    )
+    assert local["tts_engine"] == engines["tts"], (
+        f"{PIPELINE_NAME!r} tts_engine is {local['tts_engine']!r}, want {engines['tts']!r}"
+    )
+    assert local["prefer_local_intents"] is False, (
+        f"{PIPELINE_NAME!r} prefer_local_intents is {local['prefer_local_intents']!r}, want False"
+    )
+    return local
 
 
 def wyoming_entry_ids(ha: HaClient) -> list[str]:
@@ -472,7 +522,7 @@ def test_v1_voice_speech_to_ha_to_speech(redacted_env: RedactedEnv, token: _Secr
         "the set of pipelines changed"
     )
     assert local_pipelines(listing_after) == local_before, f"{PIPELINE_NAME!r} changed"
-    assert listing_after["preferred_pipeline"] == local_id, f"{PIPELINE_NAME!r} is not preferred"
+    assert_local_unchanged(token, ha, listing_after)
     phase("scripts", started)
 
     # 3. Positive run: what-time-is-it.wav through Local, stt -> tts, no tts_audio_output.
@@ -562,9 +612,9 @@ def test_v1_voice_speech_to_ha_to_speech(redacted_env: RedactedEnv, token: _Secr
     assert k_events[-1]["type"] == "run-end"
     phase("negative 3", started)
 
-    # 5. Leave the stack running with Local preferred.
+    # 5. Leave the stack running with Local unchanged.
     final = pipelines(token)
-    assert final["preferred_pipeline"] == local_id, f"{PIPELINE_NAME!r} is no longer preferred"
+    assert_local_unchanged(token, ha, final, local_id)
     assert all(state == "running" for state in compose_states(redacted_env).values())
     log(f"timings: {', '.join(f'{k}={v:.1f}s' for k, v in timings.items())}")
-    log(f"gate total: {time.monotonic() - gate_started:.1f}s; stack left running, {PIPELINE_NAME} preferred")
+    log(f"gate total: {time.monotonic() - gate_started:.1f}s; stack left running, {PIPELINE_NAME} unchanged")

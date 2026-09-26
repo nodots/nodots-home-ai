@@ -5,6 +5,9 @@ The committed fixtures are checked for format and for reproducibility via
 ``tests/fixtures/regenerate.py --out DIR``.
 """
 
+import asyncio
+import random
+import struct
 import subprocess
 import sys
 from pathlib import Path
@@ -13,6 +16,8 @@ import pytest
 from helpers.audio import read_wav, resample_to_16k_mono, write_wav
 from helpers.env import require
 from helpers.wyoming_client import synthesize, transcribe
+from wyoming.client import AsyncTcpClient
+from wyoming.info import Describe, Info
 
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
@@ -22,6 +27,22 @@ FIXTURE_NAMES = ("what-time-is-it.wav", "kitchen-light.wav", "capital-of-france.
 FIXTURE_HEADER = (16_000, 1, 2)
 MAX_FIXTURE_BYTES = 200 * 1024
 SAMPLE_WIDTH = 2
+DESCRIBE_TIMEOUT = 10.0
+
+# What the image (rhasspy/wyoming-whisper, wyoming-faster-whisper 3.8.1) puts in
+# its Describe answer: `build_info` in wyoming_faster_whisper/__main__.py:348-384
+# names the program "faster-whisper" whatever --stt-library is, and names the
+# model after --model verbatim (__main__.py:265-271 rewrites only
+# tiny/base/small/medium-int8).
+WHISPER_PROGRAM = "faster-whisper"
+PARAKEET_MODEL = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8"
+
+# Quiet hiss. On 3 s of hiss tiny-int8 invented "You" and Parakeet returned ""
+# (epic #55); this seeded clip is the regression input.
+NOISE_SEED = 55
+NOISE_SIGMA = 100
+NOISE_SECONDS = 3
+NOISE_RATE = 16_000
 
 
 def _whisper(env) -> tuple[str, int]:
@@ -34,6 +55,26 @@ def _piper(env) -> tuple[str, int]:
 
 def _seconds(rate: int, channels: int, width: int, pcm: bytes) -> float:
     return len(pcm) / (rate * channels * width)
+
+
+async def _describe(host: str, port: int) -> Info:
+    async with AsyncTcpClient(host, port) as client:
+        await client.write_event(Describe().event())
+        while True:
+            event = await client.read_event()
+            if event is None:
+                raise ConnectionError(f"{host}:{port} closed before sending info")
+            if Info.is_type(event.type):
+                return Info.from_event(event)
+
+
+def _gaussian_noise_wav() -> bytes:
+    rng = random.Random(NOISE_SEED)
+    samples = [
+        max(-32768, min(32767, round(rng.gauss(0, NOISE_SIGMA))))
+        for _ in range(NOISE_SECONDS * NOISE_RATE)
+    ]
+    return write_wav(NOISE_RATE, struct.pack(f"<{len(samples)}h", *samples))
 
 
 @pytest.mark.stack
@@ -74,6 +115,29 @@ def test_whisper_silence_returns_transcript_without_raising(env):
     lowered = text.lower()
     assert "kitchen" not in lowered
     assert "time" not in lowered
+
+
+@pytest.mark.stack
+def test_whisper_describe_reports_parakeet(env):
+    info = asyncio.run(
+        asyncio.wait_for(_describe(*_whisper(env)), timeout=DESCRIBE_TIMEOUT)
+    )
+
+    programs = [program.name for program in info.asr]
+    models = [model.name for program in info.asr for model in program.models]
+    print(f"whisper describe: asr programs={programs} models={models}")
+    assert programs == [WHISPER_PROGRAM]
+    assert models == [PARAKEET_MODEL]
+
+
+@pytest.mark.stack
+def test_whisper_quiet_noise_transcribes_empty(env):
+    noise = _gaussian_noise_wav()
+
+    text = transcribe(*_whisper(env), noise)
+
+    print(f"quiet noise transcript: {text!r}")
+    assert text.strip() == "", f"3 s of quiet noise transcribed as {text!r}"
 
 
 @pytest.mark.stack

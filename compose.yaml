@@ -26,6 +26,8 @@ services:
     image: rhasspy/wyoming-whisper
     restart: unless-stopped
     command:
+      - --stt-library
+      - ${WHISPER_STT_LIBRARY:?}
       - --model
       - ${WHISPER_MODEL:?}
       - --language

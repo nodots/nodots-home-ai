@@ -24,11 +24,22 @@ EXAMPLE_FILE_NAME = ".env.example"
 
 
 class Env(dict):
-    """The loaded key/value pairs plus the path they were read from."""
+    """The loaded key/value pairs plus the path they were read from.
+
+    ``repr`` and ``str`` name the path and the keys only, never a value: pytest
+    prints a failing frame's arguments and locals, and this mapping holds
+    ``HA_TOKEN`` and ``ANTHROPIC_API_KEY``.
+    """
 
     def __init__(self, values: dict[str, str], path: Path):
         super().__init__(values)
         self.path = path
+
+    def __repr__(self) -> str:
+        return f"{type(self).__name__}(path={str(self.path)!r}, keys={sorted(self)!r})"
+
+    def __str__(self) -> str:
+        return repr(self)
 
 
 def data_root() -> Path:

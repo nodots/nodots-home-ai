@@ -18,8 +18,13 @@ The key is read only from ``${HOME_AI_DATA}/.env`` or the environment, through
 
 Exit status is non-zero if the key is missing, HA rejects it
 (``authentication_error``), the flow ends in anything other than
-``create_entry``, more than one ``anthropic`` entry exists, or the entry is not
-``loaded`` with exactly one conversation entity within 60 s.
+``create_entry``, more than one ``anthropic`` entry exists, the loaded entry has
+more than one conversation entity (reported at once, naming them), or the entry
+is not ``loaded`` with a conversation entity within 60 s.
+
+Two runs started at the same moment can both pass HA's same-key check before
+either creates its entry; the next run then finds two entries and exits
+non-zero naming both, and one is removed by hand.
 
 Verified against home-assistant/core tag 2026.9.3:
 - ``homeassistant/components/anthropic/config_flow.py``: the user step's schema
@@ -43,6 +48,7 @@ Verified against home-assistant/core tag 2026.9.3:
 import argparse
 import asyncio
 import json
+import re
 import sys
 import time
 from pathlib import Path
@@ -60,10 +66,22 @@ REGISTRY_LIST = "config/entity_registry/list"
 LOADED = "loaded"
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 1.0
+# Per-request timeout while polling, so one slow call cannot stretch the 60 s wait.
+POLL_REQUEST_TIMEOUT = 10.0
+# Any run of this many characters of the key in a message is redacted.
+REDACT_SLICE = 8
 
 
 class FlowFailed(RuntimeError):
     pass
+
+
+def _cancel_flow(client: HaClient, flow_id: str) -> None:
+    """Cancel a flow left in progress; a failure here must not hide the original error."""
+    try:
+        client.delete(f"{FLOW_PATH}/{flow_id}")
+    except RuntimeError as err:
+        print(f"ha_add_anthropic: cancelling flow {flow_id} failed: {type(err).__name__}", file=sys.stderr)
 
 
 def _entries(client: HaClient) -> list[dict]:
@@ -94,7 +112,7 @@ def _create(client: HaClient, key: str) -> dict:
         result = client.post(f"{FLOW_PATH}/{flow_id}", {"api_key": key})
     except RuntimeError:
         # A 400 schema error or a 5xx leaves the flow in progress; cancel it.
-        client.delete(f"{FLOW_PATH}/{flow_id}")
+        _cancel_flow(client, flow_id)
         raise
     kind = result.get("type")
     if kind == "create_entry":
@@ -111,7 +129,7 @@ def _create(client: HaClient, key: str) -> dict:
     if kind == "form":
         # A re-shown form leaves the flow in progress; cancel it so no
         # half-finished flow is left behind.
-        client.delete(f"{FLOW_PATH}/{flow_id}")
+        _cancel_flow(client, flow_id)
     if kind == "form" and errors.get("base") == "authentication_error":
         raise FlowFailed(
             f"{KEY_NAME} is invalid: Anthropic rejected it (errors.base=authentication_error). "
@@ -135,11 +153,16 @@ def _wait_loaded(client: HaClient, entry_id: str) -> tuple[str, str]:
     """Poll until the entry is ``loaded`` with one conversation entity; return (state, entity)."""
     deadline = time.monotonic() + WAIT_SECONDS
     while True:
+        client.timeout = max(1.0, min(POLL_REQUEST_TIMEOUT, deadline - time.monotonic()))
         entry = next((e for e in _entries(client) if e["entry_id"] == entry_id), None)
         state = entry["state"] if entry else None
         entities = _conversation_entities(client, entry_id) if state == LOADED else []
         if state == LOADED and len(entities) == 1:
             return state, entities[0]
+        if len(entities) > 1:
+            # A user-added second conversation subentry: which one to report is
+            # not decidable here, and waiting will not change it.
+            raise FlowFailed(f"entry {entry_id} has {len(entities)} conversation entities: {entities}")
         if time.monotonic() >= deadline:
             reason = entry.get("reason") if entry else None
             raise FlowFailed(
@@ -150,7 +173,32 @@ def _wait_loaded(client: HaClient, entry_id: str) -> tuple[str, str]:
 
 
 def _redact(text: str, key: str) -> str:
-    return text.replace(key, "<redacted>") if key else text
+    """Replace every ``REDACT_SLICE``-character run of ``key`` in ``text``.
+
+    Whole-key replacement is not enough: an error message may carry a response
+    body cut at a fixed length, which can end part-way through the key.
+    """
+    if not key:
+        return text
+    for start in range(max(1, len(key) - REDACT_SLICE + 1)):
+        piece = key[start : start + REDACT_SLICE]
+        if piece:
+            text = text.replace(piece, "<redacted>")
+    return text
+
+
+def _load_env():
+    """``load_env`` whose parse errors name the file and line, never the line's text.
+
+    ``helpers.env`` quotes a malformed line in its message; a key that wrapped
+    onto a second line would be printed from there.
+    """
+    try:
+        return load_env()
+    except ValueError as err:
+        match = re.match(r"^(.*?: line \d+)", str(err))
+        where = match.group(1) if match else "the env file"
+        raise FlowFailed(f"{where} is not KEY=VALUE (line text withheld)") from None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -161,7 +209,7 @@ def main(argv: list[str] | None = None) -> int:
 
     key = ""
     try:
-        env = load_env()
+        env = _load_env()
         try:
             key = require(env, KEY_NAME)
         except RuntimeError as err:
@@ -178,7 +226,7 @@ def main(argv: list[str] | None = None) -> int:
         state, entity = _wait_loaded(client, outcome["entry_id"])
         action = "created" if outcome["created"] else "exists"
         print(f"{DOMAIN} {action} {outcome['entry_id']} ({outcome['title']}) {state} {entity}", file=sys.stderr)
-    except Exception as err:  # noqa: BLE001
+    except Exception as err:  # noqa: BLE001 - broad on purpose: no traceback may print the key
         # Every failure ends here and only its type and message are printed,
         # with the key replaced: no traceback, no chained exception, no locals.
         print(f"ha_add_anthropic: {type(err).__name__}: {_redact(str(err), key)}", file=sys.stderr)

@@ -36,7 +36,8 @@ PORTS = (HA_PORT, WHISPER_PORT, PIPER_PORT, OLLAMA_PORT)
 HA_URL = f"http://localhost:{HA_PORT}"
 OLLAMA_URL = f"http://localhost:{OLLAMA_PORT}"
 
-CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
+# Required, not expected: the expected set is every container_name in the compose config.
+REQUIRED_CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
 
 FIRST_UP_TIMEOUT = 600
 UP_TIMEOUT = 300
@@ -140,6 +141,39 @@ def wait_ready(phase: str) -> float:
     return elapsed
 
 
+def compose_containers(data_root: Path) -> set[str]:
+    """Every service's container_name from `docker compose --env-file <data root>/.env config`.
+
+    The config holds resolved .env values, so its output is never logged or put
+    in a failure message. A service without container_name fails the gate, and
+    so does a derived set that lacks any of REQUIRED_CONTAINERS.
+    """
+    result = subprocess.run(
+        [
+            "docker", "compose", "--env-file", str(data_root / ".env"),
+            "config", "--format", "json",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    code = result.returncode
+    log(f"docker compose config exited {code}")
+    assert code == 0, f"docker compose config exited {code}; output withheld (resolved .env values)"
+    services = json.loads(result.stdout)["services"]
+    missing = sorted(name for name, service in services.items() if not service.get("container_name"))
+    assert not missing, f"compose services without container_name: {missing}"
+    containers = {service["container_name"] for service in services.values()}
+    absent = sorted(REQUIRED_CONTAINERS - containers)
+    assert not absent, (
+        f"compose config lacks required containers {absent}; derived {sorted(containers)}"
+    )
+    log(f"expected containers from compose config: {sorted(containers)}")
+    return containers
+
+
 def compose_ps(data_root: Path) -> dict[str, str]:
     """`docker compose --env-file <data root>/.env ps --all --format json` as {name: state}.
 
@@ -161,11 +195,11 @@ def compose_ps(data_root: Path) -> dict[str, str]:
     return {row["Name"]: row["State"] for row in rows}
 
 
-def assert_all_running(data_root: Path, phase: str) -> None:
+def assert_all_running(data_root: Path, containers: set[str], phase: str) -> None:
     states = compose_ps(data_root)
     log(f"{phase}: compose ps states={states}")
-    assert set(states) == CONTAINERS, (
-        f"{phase}: compose ps lists {sorted(states)}, expected exactly {sorted(CONTAINERS)}"
+    assert set(states) == containers, (
+        f"{phase}: compose ps lists {sorted(states)}, expected exactly {sorted(containers)}"
     )
     not_running = {name: state for name, state in states.items() if state != "running"}
     assert not not_running, f"{phase}: containers not running: {not_running}"
@@ -235,18 +269,19 @@ def test_v0_stack_up_down_up(data_root: Path) -> None:
     elapsed = make("init", timeout=60)
     log(f"phase make init: {elapsed:.1f}s")
     assert (data_root / ".env").is_file(), f"make init did not write {data_root / '.env'}"
+    containers = compose_containers(data_root)
 
     elapsed = make("up", timeout=FIRST_UP_TIMEOUT)
     log(f"phase first make up: {elapsed:.1f}s")
     elapsed = wait_ready("first start")
     log(f"phase first readiness: {elapsed:.1f}s")
 
-    assert_all_running(data_root, "first start")
+    assert_all_running(data_root, containers, "first start")
     assert_services("first start")
 
     elapsed = make("down", timeout=DOWN_TIMEOUT)
     log(f"phase make down: {elapsed:.1f}s")
-    present = docker_ps_all_names() & CONTAINERS
+    present = docker_ps_all_names() & containers
     assert not present, f"after make down, docker ps -a still lists {sorted(present)}"
 
     elapsed = make("up", timeout=UP_TIMEOUT)
@@ -254,7 +289,7 @@ def test_v0_stack_up_down_up(data_root: Path) -> None:
     elapsed = wait_ready("second start")
     log(f"phase second readiness: {elapsed:.1f}s")
 
-    assert_all_running(data_root, "second start")
+    assert_all_running(data_root, containers, "second start")
     assert_services("second start")
 
     configuration = data_root / "homeassistant" / "configuration.yaml"

@@ -26,7 +26,8 @@ from helpers.env import Env, require
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 HA_URL = "http://localhost:8123"
-CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
+# Required, not expected: the expected set is every container_name in the compose config.
+REQUIRED_CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
 OLLAMA_CONTAINER = "ollama"
 UNKNOWN_MODEL = "no-such-model:1b"
 
@@ -105,6 +106,39 @@ def ollama_pending(url: str) -> str | None:
     return None if status == 200 else f"status {status}"
 
 
+def compose_containers(data_root: Path) -> set[str]:
+    """Every service's container_name from `docker compose --env-file <data root>/.env config`.
+
+    The config holds resolved .env values, so its output is never logged or put
+    in a failure message. A service without container_name fails the gate, and
+    so does a derived set that lacks any of REQUIRED_CONTAINERS.
+    """
+    result = subprocess.run(
+        [
+            "docker", "compose", "--env-file", str(data_root / ".env"),
+            "config", "--format", "json",
+        ],
+        cwd=REPO_ROOT,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    code = result.returncode
+    log(f"docker compose config exited {code}")
+    assert code == 0, f"docker compose config exited {code}; output withheld (resolved .env values)"
+    services = json.loads(result.stdout)["services"]
+    missing = sorted(name for name, service in services.items() if not service.get("container_name"))
+    assert not missing, f"compose services without container_name: {missing}"
+    containers = {service["container_name"] for service in services.values()}
+    absent = sorted(REQUIRED_CONTAINERS - containers)
+    assert not absent, (
+        f"compose config lacks required containers {absent}; derived {sorted(containers)}"
+    )
+    log(f"expected containers from compose config: {sorted(containers)}")
+    return containers
+
+
 def compose_ps(data_root: Path) -> dict[str, str]:
     """`docker compose --env-file <data root>/.env ps --all --format json` as {name: state}."""
     result = run(
@@ -122,11 +156,11 @@ def compose_ps(data_root: Path) -> dict[str, str]:
     return {row["Name"]: row["State"] for row in rows}
 
 
-def stack_pending(data_root: Path) -> dict[str, str]:
+def stack_pending(data_root: Path, containers: set[str]) -> dict[str, str]:
     """Return {probe: reason} for the final all-four-running and HA check."""
     pending: dict[str, str] = {}
     states = compose_ps(data_root)
-    if set(states) != CONTAINERS:
+    if set(states) != containers:
         pending["compose:names"] = f"{sorted(states)}"
     for name, state in states.items():
         if state != "running":
@@ -178,6 +212,7 @@ def test_v2_ollama_model_persists_across_restart(env: Env) -> None:
     model = require(env, "OLLAMA_MODEL")
     home_ai_data = Path(require(env, "HOME_AI_DATA"))
     log(f"HOME_AI_DATA={home_ai_data} OLLAMA_URL={url} OLLAMA_MODEL={model}")
+    containers = compose_containers(home_ai_data)
 
     # 1. Model listed before the restart; record the container start time.
     phase_started = time.monotonic()
@@ -251,7 +286,7 @@ def test_v2_ollama_model_persists_across_restart(env: Env) -> None:
     # 8. Leave the whole stack running and HA answering.
     elapsed = wait_for(
         "all four running and HA :8123 answering",
-        lambda: stack_pending(home_ai_data),
+        lambda: stack_pending(home_ai_data, containers),
     )
     log(f"phase final stack readiness: {elapsed:.1f}s")
 

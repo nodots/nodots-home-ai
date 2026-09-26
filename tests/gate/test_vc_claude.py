@@ -97,7 +97,8 @@ PORTS = (HA_PORT, WHISPER_PORT, PIPER_PORT, OLLAMA_PORT)
 HA_URL = f"http://localhost:{HA_PORT}"
 WS_URL = f"ws://localhost:{HA_PORT}/api/websocket"
 OLLAMA_URL = f"http://localhost:{OLLAMA_PORT}"
-CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
+# Required, not expected: the expected set is every container_name in the compose config.
+REQUIRED_CONTAINERS = {"homeassistant", "wyoming-whisper", "wyoming-piper", "ollama"}
 
 LOCAL_NAME = "Local"
 CLAUDE_NAME = "Claude"
@@ -634,6 +635,30 @@ def wait_ready(token: _Secret, ha: HaClient) -> float:
     return elapsed
 
 
+def compose_containers(redacted_env: RedactedEnv) -> set[str]:
+    """Every service's container_name from `docker compose --env-file <.env> config`.
+
+    The config holds resolved .env values, so its output is never logged or put
+    in a failure message. A service without container_name fails the gate, and
+    so does a derived set that lacks any of REQUIRED_CONTAINERS.
+    """
+    result = subprocess.run(
+        ["docker", "compose", "--env-file", str(redacted_env.path), "config", "--format", "json"],
+        cwd=REPO_ROOT, check=False, capture_output=True, text=True, timeout=60,
+    )
+    code = result.returncode
+    log(f"docker compose config exited {code}")
+    assert code == 0, f"docker compose config exited {code}; output withheld (resolved .env values)"
+    services = json.loads(result.stdout)["services"]
+    missing = sorted(name for name, service in services.items() if not service.get("container_name"))
+    assert not missing, f"compose services without container_name: {missing}"
+    containers = {service["container_name"] for service in services.values()}
+    absent = sorted(REQUIRED_CONTAINERS - containers)
+    assert not absent, f"compose config lacks required containers {absent}; derived {sorted(containers)}"
+    log(f"expected containers from compose config: {sorted(containers)}")
+    return containers
+
+
 def compose_states(redacted_env: RedactedEnv) -> dict[str, str]:
     result = run(
         ["docker", "compose", "--env-file", str(redacted_env.path), "ps", "--all", "--format", "json"],
@@ -681,13 +706,14 @@ def test_vc_speech_through_claude_routing_and_answer_only(redacted_env: Redacted
     france_pcm = fixture_pcm(FRANCE_WAV)
     kitchen_pcm = fixture_pcm(KITCHEN_WAV)
     ha = HaClient.from_env(redacted_env)
+    containers = compose_containers(redacted_env)
 
     # 1. Cold restart and readiness (anthropic entry loaded, whisper and piper answering).
     started = time.monotonic()
     make("down", DOWN_TIMEOUT)
     phase("make down", started)
     listed = run(["docker", "ps", "-a", "--format", "{{.Names}}"], timeout=60).stdout.split()
-    present = sorted(set(listed) & CONTAINERS)
+    present = sorted(set(listed) & containers)
     assert not present, f"after make down, docker ps -a still lists {present}"
     started = time.monotonic()
     make("up", UP_TIMEOUT)
@@ -697,7 +723,7 @@ def test_vc_speech_through_claude_routing_and_answer_only(redacted_env: Redacted
     phase("readiness", started)
     states = compose_states(redacted_env)
     log(f"compose ps states={states}")
-    assert set(states) == CONTAINERS, f"compose ps lists {sorted(states)}, expected {sorted(CONTAINERS)}"
+    assert set(states) == containers, f"compose ps lists {sorted(states)}, expected {sorted(containers)}"
     assert all(state == "running" for state in states.values()), f"not all running: {states}"
     entries = anthropic_entries(ha)
     assert [entry["state"] for entry in entries] == ["loaded"], f"anthropic entries: {entries}"

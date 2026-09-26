@@ -1,15 +1,34 @@
 #!/usr/bin/env python3
 """Add the Anthropic integration to Home Assistant from ANTHROPIC_API_KEY, idempotently.
 
-If an ``anthropic`` config entry exists, report it and change nothing: the key
-cannot be read back through the API, so rotation is done by hand in HA.
-Otherwise run the ``anthropic`` user flow with ``{"api_key"}`` and require
-``create_entry``. In both cases wait up to 60 s for the entry to reach
-``loaded`` and for its ``conversation`` entity to be registered, then print one
-JSON object on stdout: ``entry_id``, ``title``, ``created``, ``state`` and
-``conversation_entity`` (the ``conversation.*`` entity of the ``anthropic``
-platform for that entry; its ``ai_task.*`` entity is ignored). Diagnostics go
-to stderr.
+If an ``anthropic`` config entry exists, leave its key alone: the key cannot be
+read back through the API, so rotation is done by hand in HA. Otherwise run the
+``anthropic`` user flow with ``{"api_key"}`` and require ``create_entry``. In
+both cases wait up to 60 s for the entry to reach ``loaded`` and for its
+``conversation`` entity to be registered.
+
+Then make the entry's single ``conversation`` subentry answer-only:
+
+1. Read: open the subentry's reconfigure flow, take ``prompt``,
+   ``llm_hass_api`` and ``recommended`` from the form's ``suggested_value``s,
+   and delete the flow.
+2. If ``llm_hass_api`` is absent, ``recommended`` is true and ``prompt`` equals
+   ``PROMPT``, change nothing (``updated: false``).
+3. Otherwise open the flow again and submit ``{"prompt": PROMPT,
+   "recommended": true}`` with no ``llm_hass_api`` key, and require it to end
+   ``reconfigure_successful`` (``updated: true``). The subentry's data is
+   replaced whole, so the prompt is written, never appended.
+4. In both cases wait up to 60 s for the entry to be ``loaded`` and the
+   conversation entity's state attribute ``supported_features`` to lack
+   ``CONTROL`` (bit 1).
+
+Print one JSON object on stdout: ``entry_id``, ``title``, ``created``,
+``state``, ``conversation_entity`` (the ``conversation.*`` entity of the
+``anthropic`` platform for that entry; its ``ai_task.*`` entity is ignored) and
+``updated``. Diagnostics go to stderr.
+
+The script never deletes a config entry or a subentry. The only ``DELETE`` it
+sends is the cancellation of a flow it opened itself.
 
 The key is read only from ``${HOME_AI_DATA}/.env`` or the environment, through
 ``helpers.env``; there is no flag for it. It is sent only in the flow's
@@ -19,8 +38,11 @@ The key is read only from ``${HOME_AI_DATA}/.env`` or the environment, through
 Exit status is non-zero if the key is missing, HA rejects it
 (``authentication_error``), the flow ends in anything other than
 ``create_entry``, more than one ``anthropic`` entry exists, the loaded entry has
-more than one conversation entity (reported at once, naming them), or the entry
-is not ``loaded`` with a conversation entity within 60 s.
+more than one conversation entity (reported at once, naming them), the entry
+is not ``loaded`` with a conversation entity within 60 s, the entry has other
+than one ``conversation`` subentry, the reconfigure flow aborts (for example
+``entry_not_loaded``) or ends in anything other than
+``reconfigure_successful``, or the state still carries ``CONTROL`` after 60 s.
 
 Two runs started at the same moment can both pass HA's same-key check before
 either creates its entry; the next run then finds two entries and exits
@@ -42,7 +64,30 @@ Verified against home-assistant/core tag 2026.9.3:
 - ``homeassistant/config_entries.py``: the entry fragment carries ``state``
   (:659-685); state values at :147-165.
 - ``homeassistant/components/anthropic/conversation.py``: one conversation
-  entity per ``conversation`` subentry (:18-31).
+  entity per ``conversation`` subentry (:18-31); the entity sets ``CONTROL``
+  when the subentry's ``llm_hass_api`` is truthy (:47-50).
+- ``homeassistant/components/config/config_entries.py``: ``POST
+  /api/config/config_entries/subentries/flow`` with ``handler: [entry_id,
+  "conversation"]`` starts a subentry flow (:312-335); adding ``subentry_id``
+  makes it a reconfigure flow (:340-346); ``/subentries/flow/<flow_id>`` takes
+  ``POST`` and ``DELETE`` (:348-360, ``helpers/data_entry_flow.py:113-135``).
+  WebSocket ``config_entries/subentries/list`` returns id, type and title, never
+  data (:757-784).
+- ``homeassistant/components/anthropic/config_flow.py``: reconfigure copies the
+  subentry's data into the flow's options (:215-220); the ``init`` step aborts
+  ``entry_not_loaded`` unless the entry is loaded (:226-228); its form carries
+  every option as a ``suggested_value`` (:299-305, ``data_entry_flow.py:668-703``);
+  a submitted ``llm_hass_api`` of ``None`` is dropped (:274-275); with
+  ``recommended`` true the subentry's data is replaced by the submitted input
+  and the flow aborts ``reconfigure_successful`` (:277-288,
+  ``config_entries.py:3814-3840``), with no further step. With ``recommended``
+  false it goes on to the ``additional`` step (:289-297), which this script
+  never takes.
+- ``homeassistant/config_entries.py``: a changed subentry fires the entry's
+  update listeners and sets ``modified_at``; an unchanged one does neither
+  (:2717-2762, :2676-2687). ``homeassistant/components/anthropic/__init__.py``
+  registers a listener that reloads the entry (:38, :62-66).
+- ``homeassistant/helpers/llm.py``: ``DEFAULT_INSTRUCTIONS_PROMPT`` (:50-53).
 """
 
 import argparse
@@ -56,14 +101,32 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
 
 from helpers.env import load_env, require
-from helpers.ha_client import HaClient
+from helpers.ha_client import HaClient, HaHttpError
 
 DOMAIN = "anthropic"
 KEY_NAME = "ANTHROPIC_API_KEY"
 ENTRY_PATH = "/api/config/config_entries/entry"
 FLOW_PATH = "/api/config/config_entries/flow"
 REGISTRY_LIST = "config/entity_registry/list"
+SUBENTRIES_LIST = "config_entries/subentries/list"
+SUBENTRY_FLOW_PATH = "/api/config/config_entries/subentries/flow"
+STATES_PATH = "/api/states/"
+SUBENTRY_TYPE = "conversation"
+# conversation.ConversationEntityFeature.CONTROL
+CONTROL = 1
 LOADED = "loaded"
+
+# homeassistant/helpers/llm.py:50-53, DEFAULT_INSTRUCTIONS_PROMPT at tag 2026.9.3,
+# pinned so that the prompt this script writes does not change with HA.
+HA_DEFAULT_INSTRUCTIONS_PROMPT = (
+    "You are a voice assistant for Home Assistant.\n"
+    "Answer questions about the world truthfully.\n"
+    "Respond simply and to the point in plain text.\n"
+)
+SPOKEN_ANSWER_SUFFIX = (
+    "\nAnswer in one or two short sentences suitable for speaking aloud. Do not use lists or markdown."
+)
+PROMPT = HA_DEFAULT_INSTRUCTIONS_PROMPT + SPOKEN_ANSWER_SUFFIX
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 1.0
 # Per-request timeout while polling, so one slow call cannot stretch the 60 s wait.
@@ -151,6 +214,14 @@ def _conversation_entities(client: HaClient, entry_id: str) -> list[str]:
 
 def _wait_loaded(client: HaClient, entry_id: str) -> tuple[str, str]:
     """Poll until the entry is ``loaded`` with one conversation entity; return (state, entity)."""
+    timeout = client.timeout
+    try:
+        return _poll_loaded(client, entry_id)
+    finally:
+        client.timeout = timeout
+
+
+def _poll_loaded(client: HaClient, entry_id: str) -> tuple[str, str]:
     deadline = time.monotonic() + WAIT_SECONDS
     while True:
         client.timeout = max(1.0, min(POLL_REQUEST_TIMEOUT, deadline - time.monotonic()))
@@ -168,6 +239,139 @@ def _wait_loaded(client: HaClient, entry_id: str) -> tuple[str, str]:
             raise FlowFailed(
                 f"entry {entry_id} not ready after {WAIT_SECONDS:.0f} s: state={state!r} "
                 f"reason={reason!r} conversation entities={entities}"
+            )
+        time.sleep(POLL_SECONDS)
+
+
+def _conversation_subentry(client: HaClient, entry_id: str) -> str:
+    subentries = asyncio.run(client.ws_call(SUBENTRIES_LIST, entry_id=entry_id))
+    ids = sorted(s["subentry_id"] for s in subentries if s.get("subentry_type") == SUBENTRY_TYPE)
+    if len(ids) != 1:
+        # Which subentry to change is not decidable here.
+        raise FlowFailed(f"entry {entry_id} has {len(ids)} {SUBENTRY_TYPE} subentries, expected one: {ids}")
+    return ids[0]
+
+
+def _cancel_subentry_flow(client: HaClient, flow_id: str) -> None:
+    """Cancel a subentry flow this script opened; a failure must not hide the original error."""
+    try:
+        client.delete(f"{SUBENTRY_FLOW_PATH}/{flow_id}")
+    except RuntimeError as err:
+        print(f"ha_add_anthropic: cancelling subentry flow {flow_id} failed: {type(err).__name__}", file=sys.stderr)
+
+
+def _open_reconfigure(client: HaClient, entry_id: str, subentry_id: str) -> dict:
+    """Start the subentry's reconfigure flow and require its ``init`` form."""
+    form = client.post(SUBENTRY_FLOW_PATH, {"handler": [entry_id, SUBENTRY_TYPE], "subentry_id": subentry_id})
+    kind = form.get("type")
+    flow_id = form.get("flow_id")
+    if kind == "form" and form.get("step_id") == "init" and flow_id:
+        return form
+    if kind == "form" and flow_id:
+        _cancel_subentry_flow(client, flow_id)
+    raise FlowFailed(
+        f"reconfigure flow for subentry {subentry_id} returned type={kind!r} "
+        f"step_id={form.get('step_id')!r} reason={form.get('reason')!r}"
+    )
+
+
+def _suggested_values(form: dict) -> dict:
+    """``{field: suggested_value}`` for the form's fields that carry one."""
+    fields = {field.get("name"): field for field in form.get("data_schema") or []}
+    missing = sorted({"prompt", "llm_hass_api", "recommended"} - fields.keys())
+    if missing:
+        # Without these fields the read-back cannot say what the subentry holds.
+        raise FlowFailed(f"reconfigure form has no field(s) {missing}; fields={sorted(map(str, fields))}")
+    return {
+        name: field["description"]["suggested_value"]
+        for name, field in fields.items()
+        if "suggested_value" in (field.get("description") or {})
+    }
+
+
+def read_subentry(client: HaClient, entry_id: str, subentry_id: str) -> dict:
+    """The subentry's current values as the reconfigure form suggests them; the flow is deleted."""
+    form = _open_reconfigure(client, entry_id, subentry_id)
+    try:
+        values = _suggested_values(form)
+    except Exception:
+        _cancel_subentry_flow(client, form["flow_id"])
+        raise
+    client.delete(f"{SUBENTRY_FLOW_PATH}/{form['flow_id']}")
+    return values
+
+
+def at_target(values: dict) -> bool:
+    # Any suggested llm_hass_api, even an empty list, counts as not answer-only:
+    # the form filters unknown APIs out (config_flow.py:237-243) while the entity
+    # reads the stored value (conversation.py:47-50).
+    return "llm_hass_api" not in values and values.get("recommended") is True and values.get("prompt") == PROMPT
+
+
+def write_subentry(client: HaClient, entry_id: str, subentry_id: str) -> None:
+    """Replace the subentry's data with ``{"prompt": PROMPT, "recommended": true}``."""
+    form = _open_reconfigure(client, entry_id, subentry_id)
+    flow_id = form["flow_id"]
+    try:
+        # No llm_hass_api key: with recommended true the submitted input becomes
+        # the subentry's whole data (config_flow.py:274-288).
+        result = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", {"prompt": PROMPT, "recommended": True})
+    except RuntimeError:
+        # A 400 schema error or a 5xx leaves the flow in progress; cancel it.
+        _cancel_subentry_flow(client, flow_id)
+        raise
+    kind = result.get("type")
+    if kind == "abort" and result.get("reason") == "reconfigure_successful":
+        return
+    if kind == "form":
+        _cancel_subentry_flow(client, flow_id)
+    raise FlowFailed(
+        f"reconfigure submit ended type={kind!r} step_id={result.get('step_id')!r} "
+        f"reason={result.get('reason')!r} errors={result.get('errors')!r}"
+    )
+
+
+def _entity_state(client: HaClient, entity: str) -> dict | None:
+    """``entity``'s state object, or ``None`` while it is absent (as during a reload)."""
+    try:
+        return client.get(f"{STATES_PATH}{entity}")
+    except HaHttpError as err:
+        if err.status != 404:
+            raise
+        return None
+
+
+def _wait_answer_only(client: HaClient, entry_id: str, entity: str, stale_updated: str | None) -> int:
+    """Poll until the entry is ``loaded`` and ``entity``'s state lacks ``CONTROL``; return its features.
+
+    ``stale_updated`` is the state's ``last_updated`` read before a write, or
+    ``None`` when nothing was written. After a write the state must also be a
+    new one: the reload removes and re-adds the entity, and until then the old
+    state may already lack ``CONTROL`` (a prompt-only change) while the old
+    subentry data is still in use.
+    """
+    timeout = client.timeout
+    try:
+        return _poll_answer_only(client, entry_id, entity, stale_updated)
+    finally:
+        client.timeout = timeout
+
+
+def _poll_answer_only(client: HaClient, entry_id: str, entity: str, stale_updated: str | None) -> int:
+    deadline = time.monotonic() + WAIT_SECONDS
+    while True:
+        client.timeout = max(1.0, min(POLL_REQUEST_TIMEOUT, deadline - time.monotonic()))
+        entry = next((e for e in _entries(client) if e["entry_id"] == entry_id), None)
+        state = entry["state"] if entry else None
+        current = _entity_state(client, entity) if state == LOADED else None
+        features = current["attributes"].get("supported_features") if current else None
+        fresh = current is not None and (stale_updated is None or current.get("last_updated") != stale_updated)
+        if fresh and isinstance(features, int) and not features & CONTROL:
+            return features
+        if time.monotonic() >= deadline:
+            raise FlowFailed(
+                f"{entity} not answer-only after {WAIT_SECONDS:.0f} s: entry state={state!r} "
+                f"supported_features={features!r} reloaded={fresh}"
             )
         time.sleep(POLL_SECONDS)
 
@@ -223,16 +427,40 @@ def main(argv: list[str] | None = None) -> int:
             outcome = {"entry_id": existing["entry_id"], "title": existing["title"], "created": False}
         else:
             outcome = _create(client, key)
-        state, entity = _wait_loaded(client, outcome["entry_id"])
+        entry_id = outcome["entry_id"]
+        state, entity = _wait_loaded(client, entry_id)
         action = "created" if outcome["created"] else "exists"
-        print(f"{DOMAIN} {action} {outcome['entry_id']} ({outcome['title']}) {state} {entity}", file=sys.stderr)
+        print(f"{DOMAIN} {action} {entry_id} ({outcome['title']}) {state} {entity}", file=sys.stderr)
+
+        subentry_id = _conversation_subentry(client, entry_id)
+        updated = not at_target(read_subentry(client, entry_id, subentry_id))
+        stale_updated = None
+        if updated:
+            before = _entity_state(client, entity)
+            stale_updated = before.get("last_updated") if before else None
+            write_subentry(client, entry_id, subentry_id)
+        features = _wait_answer_only(client, entry_id, entity, stale_updated)
+        change = "written" if updated else "already answer-only"
+        print(f"{SUBENTRY_TYPE} subentry {subentry_id} {change}; {entity} supported_features={features}", file=sys.stderr)
+        outcome["updated"] = updated
     except Exception as err:  # noqa: BLE001 - broad on purpose: no traceback may print the key
         # Every failure ends here and only its type and message are printed,
         # with the key replaced: no traceback, no chained exception, no locals.
         print(f"ha_add_anthropic: {type(err).__name__}: {_redact(str(err), key)}", file=sys.stderr)
         return 1
 
-    print(json.dumps({**outcome, "state": state, "conversation_entity": entity}))
+    print(
+        json.dumps(
+            {
+                "entry_id": outcome["entry_id"],
+                "title": outcome["title"],
+                "created": outcome["created"],
+                "state": state,
+                "conversation_entity": entity,
+                "updated": outcome["updated"],
+            }
+        )
+    )
     return 0
 
 

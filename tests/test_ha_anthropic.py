@@ -55,9 +55,10 @@ from helpers.ha_client import HaClient, HaHttpError
 TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 SCRIPT = REPO_ROOT / "scripts" / "ha_add_anthropic.py"
-# The script's worst case: flow start and submit (30 s each) plus its 60 s wait
-# and one poll's 10 s client timeout.
-SCRIPT_TIMEOUT_SECONDS = 180
+# The script's worst case: flow start and submit (30 s each), its two 60 s waits
+# with one poll's 10 s client timeout each, and six 30 s subentry calls
+# (list, read open and delete, state, write open and submit).
+SCRIPT_TIMEOUT_SECONDS = 420
 DOMAIN = "anthropic"
 ENTRY_PATH = "/api/config/config_entries/entry"
 FLOW_PATH = "/api/config/config_entries/flow"
@@ -189,6 +190,7 @@ class StubHa:
         # After a write the state keeps its old supported_features for this many reads.
         self._stale_reads = 0
         self._stale_features = 0
+        self._generation = 0
         self.requests: list[tuple[str, str, Any]] = []
         self.ws_types: list[str] = []
         self.entries: list[dict[str, Any]] = []
@@ -280,10 +282,12 @@ class StubHa:
             if method == "DELETE" and path == f"{FLOW_PATH}/{FLOW_ID}":
                 return 200, {"message": "Flow aborted"}
             if self.entries and path == f"{STATES_PATH}{CONVERSATION_ENTITY}" and method == "GET":
+                features, last_updated = self._state()
                 return 200, {
                     "entity_id": CONVERSATION_ENTITY,
                     "state": "unknown",
-                    "attributes": {"friendly_name": "Claude conversation", "supported_features": self._features()},
+                    "attributes": {"friendly_name": "Claude conversation", "supported_features": features},
+                    "last_updated": last_updated,
                 }
             if self.entries and path == SUBENTRY_FLOW_PATH and method == "POST":
                 return self._open_subentry_flow(body)
@@ -304,11 +308,15 @@ class StubHa:
         # anthropic/conversation.py:47-50: CONTROL iff the subentry's llm_hass_api is truthy.
         return CONTROL if self.subentry_data.get("llm_hass_api") else 0
 
-    def _features(self) -> int:
+    def _state(self) -> tuple[int, str]:
+        """(supported_features, last_updated); a reload's re-added entity gets a new last_updated."""
+        stamp = f"2026-09-26T00:00:{self._generation:02d}+00:00"
         if self._stale_reads > 0:
             self._stale_reads -= 1
-            return self._stale_features
-        return self._features_now()
+            if self._stale_reads == 0:
+                self._generation += 1
+            return self._stale_features, stamp
+        return self._features_now(), stamp
 
     def _open_subentry_flow(self, body: Any) -> tuple[int, Any]:
         if body != {"handler": [ENTRY_ID, "conversation"], "subentry_id": CONVERSATION_SUBENTRY}:
@@ -749,6 +757,9 @@ def test_stub_prompt_is_written_whole_not_appended(stub_env, current):
     assert proc.returncode == 0
     assert stub.writes == [TARGET]
     assert stub.subentry_data["prompt"] == EXPECTED_PROMPT
+    # The script returned only after the reload's new state: two stale reads, then a fresh one,
+    # even where CONTROL was already off before the write.
+    assert len(stub.calls("GET", f"{STATES_PATH}{CONVERSATION_ENTITY}")) >= 3
     _assert_nothing_removed(stub)
     assert json.loads(proc.stdout)["updated"] is True
 

@@ -11,9 +11,9 @@ Run on the stack host. Three checks per port:
 - a TCP connect to ``127.0.0.1`` succeeds.
 
 This proves the binding, not the firewall: a connect from the host to one of
-its own addresses travels over the loopback interface and never passes ufw's
-input chain. Whether another machine on the LAN can reach the ports is probed
-from that machine.
+its own addresses travels over the loopback interface, where ufw's ``-i lo``
+accept rule admits it, so ufw's LAN policy is never exercised. Whether another
+machine on the LAN can reach the ports is probed from that machine.
 """
 
 import errno
@@ -55,13 +55,19 @@ def _listen_hosts(ss_output: str, port: int) -> set[str]:
 
 
 def _global_addresses(family: str) -> list[str]:
-    """Every scope-global address of ``family`` (``-4`` or ``-6``) on this host."""
+    """Every usable scope-global address of ``family`` (``-4`` or ``-6``) on this host.
+
+    Tentative and dadfailed IPv6 addresses cannot be connected to yet (or ever),
+    so a freshly rotated temporary address is left out rather than erroring.
+    """
     data = json.loads(_run(["ip", "-j", family, "addr", "show", "scope", "global"]))
     addresses = [
         info["local"]
         for link in data
         for info in link.get("addr_info", [])
         if info.get("scope") == "global"
+        and not info.get("tentative")
+        and not info.get("dadfailed")
     ]
     for address in addresses:
         assert not ipaddress.ip_address(address).is_loopback, address

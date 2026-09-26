@@ -18,7 +18,7 @@ TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 FIXTURES_DIR = TESTS_DIR / "fixtures"
 REGENERATE = FIXTURES_DIR / "regenerate.py"
-FIXTURE_NAMES = ("what-time-is-it.wav", "kitchen-light.wav")
+FIXTURE_NAMES = ("what-time-is-it.wav", "kitchen-light.wav", "capital-of-france.wav")
 FIXTURE_HEADER = (16_000, 1, 2)
 MAX_FIXTURE_BYTES = 200 * 1024
 SAMPLE_WIDTH = 2
@@ -74,6 +74,19 @@ def test_whisper_silence_returns_transcript_without_raising(env):
     lowered = text.lower()
     assert "kitchen" not in lowered
     assert "time" not in lowered
+
+
+@pytest.mark.stack
+def test_whisper_roundtrip_capital_of_france(env):
+    path = FIXTURES_DIR / "capital-of-france.wav"
+    audio = path.read_bytes()
+
+    text = transcribe(*_whisper(env), audio)
+
+    print(f"capital-of-france transcript: {text!r}")
+    lowered = text.lower()
+    assert "capital" in lowered
+    assert "france" in lowered
 
 
 @pytest.mark.parametrize("name", FIXTURE_NAMES)

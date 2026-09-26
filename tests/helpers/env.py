@@ -38,7 +38,8 @@ class Env(dict):
     def __repr__(self) -> str:
         return f"{type(self).__name__}(path={str(self.path)!r}, keys={sorted(self)!r})"
 
-    __str__ = __repr__
+    def __str__(self) -> str:
+        return repr(self)
 
 
 def data_root() -> Path:

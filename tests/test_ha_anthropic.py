@@ -103,8 +103,9 @@ def _leaks(text: str, key: str) -> bool:
 
 
 def _real_key_leaked(text: str) -> bool:
-    """Whether a slice of the host's real key is in ``text``. The key never leaves this frame."""
-    return _leaks(text, require(load_env(), "ANTHROPIC_API_KEY"))
+    """Whether a slice of the host's real key or token is in ``text``. Neither leaves this frame."""
+    env = load_env()
+    return _leaks(text, require(env, "ANTHROPIC_API_KEY")) or _leaks(text, require(env, "HA_TOKEN"))
 
 
 def _run_script(*args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
@@ -191,6 +192,8 @@ class StubHa:
         self._stale_reads = 0
         self._stale_features = 0
         self._generation = 0
+        # Reads of the re-added entity's state after a write.
+        self.reloaded_reads = 0
         self.requests: list[tuple[str, str, Any]] = []
         self.ws_types: list[str] = []
         self.entries: list[dict[str, Any]] = []
@@ -282,11 +285,11 @@ class StubHa:
             if method == "DELETE" and path == f"{FLOW_PATH}/{FLOW_ID}":
                 return 200, {"message": "Flow aborted"}
             if self.entries and path == f"{STATES_PATH}{CONVERSATION_ENTITY}" and method == "GET":
-                features, last_updated = self._state()
+                value, attributes, last_updated = self._state()
                 return 200, {
                     "entity_id": CONVERSATION_ENTITY,
-                    "state": "unknown",
-                    "attributes": {"friendly_name": "Claude conversation", "supported_features": features},
+                    "state": value,
+                    "attributes": {"friendly_name": "Claude conversation", **attributes},
                     "last_updated": last_updated,
                 }
             if self.entries and path == SUBENTRY_FLOW_PATH and method == "POST":
@@ -308,21 +311,36 @@ class StubHa:
         # anthropic/conversation.py:47-50: CONTROL iff the subentry's llm_hass_api is truthy.
         return CONTROL if self.subentry_data.get("llm_hass_api") else 0
 
-    def _state(self) -> tuple[int, str]:
-        """(supported_features, last_updated); a reload's re-added entity gets a new last_updated."""
-        stamp = f"2026-09-26T00:00:{self._generation:02d}+00:00"
+    def _state(self) -> tuple[str, dict[str, Any], str]:
+        """(state, attributes, last_updated) of the conversation entity.
+
+        After a write: one read of the old live state, then the placeholder HA
+        writes while the entry is unloaded (``helpers/entity.py:1483-1502``,
+        ``entity_registry.py:443-468``: ``unavailable``, ``restored``, the
+        registry's old ``supported_features``, a new ``last_updated``), then
+        the re-added entity's state with another new ``last_updated``.
+        """
         if self._stale_reads > 0:
             self._stale_reads -= 1
-            if self._stale_reads == 0:
+            if self._stale_reads == 1:
+                stamp = f"2026-09-26T00:00:{self._generation:02d}+00:00"
                 self._generation += 1
-            return self._stale_features, stamp
-        return self._features_now(), stamp
+                return "unknown", {"supported_features": self._stale_features}, stamp
+            stamp = f"2026-09-26T00:00:{self._generation:02d}+00:00"
+            self._generation += 1
+            return "unavailable", {"restored": True, "supported_features": self._stale_features}, stamp
+        stamp = f"2026-09-26T00:00:{self._generation:02d}+00:00"
+        if self.writes:
+            self.reloaded_reads += 1
+        return "unknown", {"supported_features": self._features_now()}, stamp
 
     def _open_subentry_flow(self, body: Any) -> tuple[int, Any]:
         if body != {"handler": [ENTRY_ID, "conversation"], "subentry_id": CONVERSATION_SUBENTRY}:
             return 400, {"message": f"stub: unexpected subentry flow start {body!r}"}
         if self.sub_mode == "open_500_echo":
-            return 500, {"message": "x" * ECHO_PAD + FAKE_KEY + " again " + FAKE_KEY}
+            # The token first, inside the 500-character cut; the key across the cut.
+            pad = "x" * (ECHO_PAD - len(STUB_TOKEN) - 1)
+            return 500, {"message": STUB_TOKEN + " " + pad + FAKE_KEY + " again " + FAKE_KEY}
         handler = [ENTRY_ID, "conversation"]
         if self.sub_mode == "not_loaded":
             return 200, {"type": "abort", "flow_id": "stubabort", "handler": handler, "reason": "entry_not_loaded"}
@@ -731,8 +749,8 @@ def test_stub_default_subentry_is_rewritten_answer_only(stub_env):
     # No llm_hass_api key at all: config_flow.py:274-275 then replaces the data whole.
     assert submitted == [TARGET]
     assert stub.subentry_data == TARGET
-    # The script waited through the stale reads until CONTROL was gone.
-    assert len(stub.calls("GET", f"{STATES_PATH}{CONVERSATION_ENTITY}")) >= 3
+    # The script waited past the old state and the unload placeholder to the re-added entity.
+    assert stub.reloaded_reads >= 1
     assert stub._features_now() == 0
     _assert_nothing_removed(stub)
     assert json.loads(proc.stdout)["updated"] is True
@@ -757,9 +775,9 @@ def test_stub_prompt_is_written_whole_not_appended(stub_env, current):
     assert proc.returncode == 0
     assert stub.writes == [TARGET]
     assert stub.subentry_data["prompt"] == EXPECTED_PROMPT
-    # The script returned only after the reload's new state: two stale reads, then a fresh one,
-    # even where CONTROL was already off before the write.
-    assert len(stub.calls("GET", f"{STATES_PATH}{CONVERSATION_ENTITY}")) >= 3
+    # The script returned only after reading the re-added entity's state, past the old
+    # state and the unload placeholder, even where CONTROL was already off before the write.
+    assert stub.reloaded_reads >= 1
     _assert_nothing_removed(stub)
     assert json.loads(proc.stdout)["updated"] is True
 
@@ -797,6 +815,7 @@ def test_stub_subentry_error_body_echoing_the_key_is_redacted(stub_env):
         proc = _run_script("--url", stub.url, "--token", STUB_TOKEN, env=stub_env)
 
     assert _leaks(proc.stdout + proc.stderr, FAKE_KEY) is False
+    assert _leaks(proc.stdout + proc.stderr, STUB_TOKEN) is False
     assert proc.returncode != 0
     assert proc.stdout == ""
     assert "HaHttpError" in proc.stderr
@@ -909,21 +928,29 @@ def _run_live() -> tuple[int, str]:
     frame, so neither a failing assertion's introspection nor ``--showlocals``
     can show raw output.
     """
-    proc = subprocess.run(
-        [sys.executable, str(SCRIPT)],
-        check=False,
-        capture_output=True,
-        text=True,
-        timeout=SCRIPT_TIMEOUT_SECONDS,
-        cwd=REPO_ROOT,
-    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, str(SCRIPT)],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=SCRIPT_TIMEOUT_SECONDS,
+            cwd=REPO_ROOT,
+        )
+    except subprocess.TimeoutExpired:
+        # The exception holds the partial output; it is dropped unprinted.
+        timed_out = True
+    else:
+        timed_out = False
+    if timed_out:
+        pytest.fail(f"script did not finish in {SCRIPT_TIMEOUT_SECONDS} s (output withheld)")
     leaked = _real_key_leaked(proc.stdout + proc.stderr)
     code = proc.returncode
     out = "" if leaked else proc.stdout
     err = "" if leaked else proc.stderr
     del proc
     if leaked:
-        pytest.fail("script output withheld: it contains a slice of ANTHROPIC_API_KEY")
+        pytest.fail("script output withheld: it contains a slice of ANTHROPIC_API_KEY or HA_TOKEN")
     print(f"script exit={code}")
     print(f"script stdout: {out.strip()}")
     print(f"script stderr: {err.strip()}")
@@ -1027,6 +1054,10 @@ def test_conversation_agent_is_answer_only(ha):
     state = ha.get(f"{STATES_PATH}{item['entity_id']}")
     features = state["attributes"].get("supported_features")
     print(f"{item['entity_id']} state={state['state']!r} supported_features={features!r}")
+    # The live entity's state, not the placeholder HA leaves while the entry is
+    # unloaded, whose supported_features is the registry's copy.
+    assert state["state"] != "unavailable"
+    assert "restored" not in state["attributes"]
     # The pipeline reads this attribute (assist_pipeline/pipeline.py:1255-1259).
     assert isinstance(features, int)
     assert features & CONTROL == 0

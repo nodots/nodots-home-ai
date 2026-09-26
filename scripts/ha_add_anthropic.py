@@ -267,7 +267,7 @@ def _open_reconfigure(client: HaClient, entry_id: str, subentry_id: str) -> dict
     flow_id = form.get("flow_id")
     if kind == "form" and form.get("step_id") == "init" and flow_id:
         return form
-    if kind == "form" and flow_id:
+    if kind not in ("abort", "create_entry") and flow_id:
         _cancel_subentry_flow(client, flow_id)
     raise FlowFailed(
         f"reconfigure flow for subentry {subentry_id} returned type={kind!r} "
@@ -323,12 +323,17 @@ def write_subentry(client: HaClient, entry_id: str, subentry_id: str) -> None:
     kind = result.get("type")
     if kind == "abort" and result.get("reason") == "reconfigure_successful":
         return
-    if kind == "form":
+    if kind not in ("abort", "create_entry"):
         _cancel_subentry_flow(client, flow_id)
     raise FlowFailed(
         f"reconfigure submit ended type={kind!r} step_id={result.get('step_id')!r} "
         f"reason={result.get('reason')!r} errors={result.get('errors')!r}"
     )
+
+
+def _entry_state(client: HaClient, entry_id: str) -> str | None:
+    entry = next((e for e in _entries(client) if e["entry_id"] == entry_id), None)
+    return entry["state"] if entry else None
 
 
 def _entity_state(client: HaClient, entity: str) -> dict | None:
@@ -361,17 +366,28 @@ def _poll_answer_only(client: HaClient, entry_id: str, entity: str, stale_update
     deadline = time.monotonic() + WAIT_SECONDS
     while True:
         client.timeout = max(1.0, min(POLL_REQUEST_TIMEOUT, deadline - time.monotonic()))
-        entry = next((e for e in _entries(client) if e["entry_id"] == entry_id), None)
-        state = entry["state"] if entry else None
+        state = _entry_state(client, entry_id)
         current = _entity_state(client, entity) if state == LOADED else None
         features = current["attributes"].get("supported_features") if current else None
-        fresh = current is not None and (stale_updated is None or current.get("last_updated") != stale_updated)
+        # While the entry is unloaded HA leaves a placeholder state: "unavailable",
+        # attribute "restored", the registry's old supported_features and a new
+        # last_updated (helpers/entity.py:1483-1502, entity_registry.py:443-468).
+        live = (
+            current is not None
+            and current.get("state") != "unavailable"
+            and not current["attributes"].get("restored")
+        )
+        fresh = live and (stale_updated is None or current.get("last_updated") != stale_updated)
         if fresh and isinstance(features, int) and not features & CONTROL:
-            return features
+            # Re-read the entry: it must still be loaded after the state was read,
+            # so a reload that started in between is not taken for its end.
+            state = _entry_state(client, entry_id)
+            if state == LOADED:
+                return features
         if time.monotonic() >= deadline:
             raise FlowFailed(
                 f"{entity} not answer-only after {WAIT_SECONDS:.0f} s: entry state={state!r} "
-                f"supported_features={features!r} reloaded={fresh}"
+                f"supported_features={features!r} live={live} reloaded={fresh}"
             )
         time.sleep(POLL_SECONDS)
 
@@ -412,6 +428,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     key = ""
+    token = ""
     try:
         env = _load_env()
         try:
@@ -445,8 +462,9 @@ def main(argv: list[str] | None = None) -> int:
         outcome["updated"] = updated
     except Exception as err:  # noqa: BLE001 - broad on purpose: no traceback may print the key
         # Every failure ends here and only its type and message are printed,
-        # with the key replaced: no traceback, no chained exception, no locals.
-        print(f"ha_add_anthropic: {type(err).__name__}: {_redact(str(err), key)}", file=sys.stderr)
+        # with the key and the token replaced: no traceback, no chained exception, no locals.
+        message = _redact(_redact(str(err), key), token)
+        print(f"ha_add_anthropic: {type(err).__name__}: {message}", file=sys.stderr)
         return 1
 
     print(

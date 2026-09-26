@@ -203,6 +203,29 @@ def test_require_other_key_does_not_name_h1_0(tmp_path, monkeypatch):
     assert "H1.0" not in message
 
 
+FAKE_HA_TOKEN = "secret-token-123"
+FAKE_ANTHROPIC_API_KEY = "sk-ant-test-456"
+FAKE_SECRETS = (FAKE_HA_TOKEN, FAKE_ANTHROPIC_API_KEY)
+
+
+def test_env_repr_and_str_name_keys_not_values(tmp_path):
+    from helpers.env import Env
+
+    path = tmp_path / ".env"
+    env = Env({"HA_TOKEN": FAKE_HA_TOKEN, "ANTHROPIC_API_KEY": FAKE_ANTHROPIC_API_KEY}, path)
+
+    renderings = {"repr": repr(env), "str": str(env), "f-string": f"{env}"}
+
+    for name, text in renderings.items():
+        for secret in FAKE_SECRETS:
+            assert secret not in text, f"{name}(env) contains a value: {text}"
+        assert "HA_TOKEN" in text and "ANTHROPIC_API_KEY" in text, f"{name}(env) names no keys: {text}"
+        assert str(path) in text, f"{name}(env) does not name the path: {text}"
+    assert env["HA_TOKEN"] == FAKE_HA_TOKEN, "item access still returns the value"
+    assert env.get("ANTHROPIC_API_KEY") == FAKE_ANTHROPIC_API_KEY
+    assert env.path == path
+
+
 # --- Makefile ---------------------------------------------------------------
 
 
@@ -393,3 +416,30 @@ def test_env_and_data_root_fixtures(tmp_path):
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert "2 passed" in result.stdout, result.stdout
+
+
+def test_failing_test_taking_env_prints_no_value(tmp_path):
+    suite = _fresh_suite(tmp_path)
+    root = tmp_path / "root"
+    root.mkdir()
+    (root / ".env").write_text(
+        f"TZ=UTC\nHA_TOKEN={FAKE_HA_TOKEN}\nANTHROPIC_API_KEY={FAKE_ANTHROPIC_API_KEY}\n"
+    )
+    (suite / "test_leaky.py").write_text(
+        "def test_fails_holding_env(env):\n"
+        "    held = env\n"
+        "    assert held is None, held\n"
+    )
+    # A minimal environment: the real keys cannot reach the subprocess, and the
+    # overlaid Env stays small enough that pytest's repr of it is not truncated.
+    environ = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "HOME_AI_DATA": str(root)}
+
+    result = _run_pytest_in(suite, "-l", "--tb=long", environ=environ)
+    output = result.stdout + result.stderr
+
+    assert result.returncode == 1, output
+    assert "1 failed" in result.stdout, output
+    # The frame's argument and local were rendered, so the check below is not vacuous.
+    assert "HA_TOKEN" in output and "ANTHROPIC_API_KEY" in output, output
+    for secret in FAKE_SECRETS:
+        assert secret not in output, f"pytest printed {secret!r} for a failing test taking env"

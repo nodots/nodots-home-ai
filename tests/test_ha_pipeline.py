@@ -353,7 +353,9 @@ def test_claude_pipeline_answers_time_locally(ha, redacted_env):
 def test_claude_pipeline_sends_capital_of_france_to_claude(ha, redacted_env):
     _, end = _claude_run(ha, redacted_env, "what is the capital of France")
     assert end["processed_locally"] is False
-    assert "Paris" in end["intent_output"]["response"]["speech"]["plain"]["speech"]
+    response = end["intent_output"]["response"]
+    assert response["response_type"] != "error"
+    assert "Paris" in response["speech"]["plain"]["speech"]
 
 
 def _converse(client: HaClient, text: str) -> dict:
@@ -393,6 +395,12 @@ WYOMING_TTS_DISABLED = {
 LIGHT = {"entity_id": "light.kitchen", "platform": "wyoming", "config_entry_id": "w1"}
 ANTHROPIC_CONVERSATION = {"entity_id": "conversation.claude_conversation", "platform": "anthropic", "config_entry_id": "a"}
 ANTHROPIC_CONVERSATION_2 = {"entity_id": "conversation.claude_second", "platform": "anthropic", "config_entry_id": "a"}
+ANTHROPIC_CONVERSATION_DISABLED = {
+    "entity_id": "conversation.claude_old",
+    "platform": "anthropic",
+    "config_entry_id": "a",
+    "disabled_by": "user",
+}
 ANTHROPIC_AI_TASK = {"entity_id": "ai_task.claude_ai_task", "platform": "anthropic", "config_entry_id": "a"}
 GOOGLE_CONVERSATION = {
     "entity_id": "conversation.google_ai_conversation",
@@ -734,6 +742,7 @@ def test_claude_invocation_updates_only_claude(stub_env):
         pytest.param([*ENGINES, ANTHROPIC_AI_TASK], id="anthropic-ai-task-only"),
         pytest.param([*ENGINES, GOOGLE_CONVERSATION, OLLAMA_CONVERSATION], id="other-platform-conversations"),
         pytest.param([*ENGINES, ANTHROPIC_CONVERSATION, ANTHROPIC_CONVERSATION_2], id="two-anthropic-conversations"),
+        pytest.param([*ENGINES, ANTHROPIC_CONVERSATION_DISABLED], id="anthropic-conversation-disabled"),
     ],
 )
 def test_anthropic_agent_missing_fails_and_creates_nothing(stub_env, registry):
@@ -749,7 +758,14 @@ def test_anthropic_agent_missing_fails_and_creates_nothing(stub_env, registry):
 
 
 def test_anthropic_agent_ignores_other_platforms(stub_env):
-    registry = [*ENGINES, GOOGLE_CONVERSATION, OLLAMA_CONVERSATION, ANTHROPIC_AI_TASK, ANTHROPIC_CONVERSATION]
+    registry = [
+        *ENGINES,
+        GOOGLE_CONVERSATION,
+        OLLAMA_CONVERSATION,
+        ANTHROPIC_AI_TASK,
+        ANTHROPIC_CONVERSATION_DISABLED,
+        ANTHROPIC_CONVERSATION,
+    ]
     proc, stub = _run_stub(stub_env, registry, *CLAUDE_ARGS)
 
     assert proc.returncode == 0
@@ -814,5 +830,16 @@ def test_existing_pipeline_prefer_local_intents_tri_state(stub_env, stored, flag
 def test_unknown_agent_is_rejected(stub_env):
     proc, stub = _run_stub(stub_env, [*ENGINES, GOOGLE_CONVERSATION], "--agent", "google_generative_ai_conversation")
 
-    assert proc.returncode != 0
+    assert proc.returncode == 2
+    assert "invalid choice" in proc.stderr
     assert stub.received == []
+
+
+def test_set_preferred_with_default_name_prefers_local(stub_env):
+    pipelines = [_pipeline("local-id", PIPELINE_NAME), _pipeline("claude-id", CLAUDE_NAME)]
+    proc, stub = _run_stub(stub_env, ENGINES, "--set-preferred", pipelines=pipelines, preferred="claude-id")
+
+    assert proc.returncode == 0
+    assert proc.stdout.strip() == "local-id"
+    assert UPDATE not in stub.types
+    assert [m["pipeline_id"] for m in _sent(stub, SET_PREFERRED)] == ["local-id"]

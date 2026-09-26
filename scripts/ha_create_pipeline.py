@@ -15,8 +15,8 @@ Flags:
 - ``--agent home_assistant|anthropic`` (default ``home_assistant``):
   ``home_assistant`` is ``conversation.home_assistant``; ``anthropic`` is the
   single ``conversation.*`` entity whose registry ``platform`` is ``anthropic``
-  (the rule ``scripts/ha_add_anthropic.py`` uses). Zero or several such entities
-  is an error, and no pipeline command is sent.
+  (the rule ``scripts/ha_add_anthropic.py`` uses) and which is not disabled.
+  Zero or several such entities is an error, and no pipeline command is sent.
 - ``--prefer-local-intents`` / ``--no-prefer-local-intents``: set the field.
   Absent, an existing pipeline keeps its value and a new one gets false.
 - ``--set-preferred``: make this pipeline the preferred one. Without it the
@@ -110,7 +110,7 @@ def select_engines(registry: list[dict]) -> tuple[str, str]:
 def select_agent(agent: str, registry: list[dict]) -> str:
     """Return the conversation engine for ``agent``.
 
-    ``anthropic`` is the single ``conversation.*`` entity whose registry
+    ``anthropic`` is the single enabled ``conversation.*`` entity whose registry
     ``platform`` is ``anthropic``; zero or several is a ``SelectionError``.
     """
     if agent == "home_assistant":
@@ -120,7 +120,10 @@ def select_agent(agent: str, registry: list[dict]) -> str:
     ids = sorted(
         item["entity_id"]
         for item in registry
-        if item.get("platform") == ANTHROPIC_PLATFORM and item["entity_id"].split(".", 1)[0] == "conversation"
+        if item.get("platform") == ANTHROPIC_PLATFORM
+        and item["entity_id"].split(".", 1)[0] == "conversation"
+        # A disabled entity has no agent behind it; it is neither a candidate nor ambiguity.
+        and item.get("disabled_by") is None
     )
     if len(ids) != 1:
         raise SelectionError(

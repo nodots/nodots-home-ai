@@ -2,7 +2,7 @@
 
 # Home AI Server
 
-This repository stands up a local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack for development.
+This repository stands up a local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack, with Caddy as its HTTPS front end, for development.
 
 ## Stack management
 

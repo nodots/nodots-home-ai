@@ -1,21 +1,23 @@
 # Home AI Server
 
-A local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack for development. This gives you a local speech-to-text → Home Assistant intent → text-to-speech pipeline, plus a local LLM server for later integration. With the `Claude` pipeline, requests Home Assistant cannot answer locally go to Claude through HA's built-in Anthropic integration; see [Claude](#claude) for what that sends out of the house and what it costs.
+A local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack for development. This gives you a local speech-to-text → Home Assistant intent → text-to-speech pipeline, plus a local LLM server for later integration. Caddy serves Home Assistant over HTTPS to the other devices on the home network; see [HTTPS access](#https-access). With the `Claude` pipeline, requests Home Assistant cannot answer locally go to Claude through HA's built-in Anthropic integration; see [Claude](#claude) for what that sends out of the house and what it costs.
 
 ## Quick start
 
-1. `make init`, which creates `~/home-ai` and `~/home-ai/.env` with the real path.
+1. `make init`, which creates `~/home-ai` and `~/home-ai/.env` with the real path. Set `PROXY_HOSTS` in that file to this host's name and address; see [HTTPS access](#https-access).
 2. `make venv`.
 3. `make up`. The first run pulls images. Image downloads can stall on some networks; `make pull` can be re-run on its own, and completed layers are kept.
-4. Onboard Home Assistant at http://localhost:8123. The root page redirects to `/onboarding.html` until onboarding is done.
+4. Onboard Home Assistant at http://localhost:8123 on this host. The root page redirects to `/onboarding.html` until onboarding is done. HTTPS through Caddy works only after steps 11 and 12.
 5. Create a long-lived access token (Profile, Security, Long-lived access tokens). Put it in `~/home-ai/.env` as `HA_TOKEN=`. Never commit it.
 6. Put your Anthropic API key in `~/home-ai/.env` as `ANTHROPIC_API_KEY=`, and make the file readable by you alone with `chmod 600 ~/home-ai/.env`. Never commit it.
 7. Run `.venv/bin/python scripts/ha_add_wyoming.py`, which registers Whisper (:10300) and Piper (:10200) in HA.
 8. Run `.venv/bin/python scripts/ha_add_anthropic.py`, which adds HA's Anthropic integration from the key and makes its conversation agent answer-only.
 9. Run `.venv/bin/python scripts/ha_create_pipeline.py`, which creates the `Local` Assist pipeline and leaves the preferred pipeline alone.
 10. Run `.venv/bin/python scripts/ha_create_pipeline.py --name Claude --agent anthropic --prefer-local-intents --set-preferred`, which creates the `Claude` pipeline and makes it the preferred one.
-11. Run `scripts/ollama_pull.sh`, which pulls `OLLAMA_MODEL` (qwen3:8b, about 5 GB).
-12. `make test`, then `make gate`.
+11. Run `.venv/bin/python scripts/ha_configure_http.py`, which makes HA trust Caddy as a proxy on this host. Its first run restarts HA.
+12. `make ca`, which exports Caddy's root certificate to `~/home-ai/caddy-root.crt` and prints its fingerprint. Install it on each device as described in [HTTPS access](#https-access).
+13. Run `scripts/ollama_pull.sh`, which pulls `OLLAMA_MODEL` (qwen3:8b, about 5 GB).
+14. `make test`, then `make gate`.
 
 All scripts are idempotent.
 
@@ -27,6 +29,8 @@ If you want no cloud at all, skip step 6 and step 8, run step 9 as `.venv/bin/py
 - Python 3.12 with `venv`
 - At least 25 GB free disk: about 15.7 GB of images and the 5.2 GB qwen3:8b model, plus headroom for Home Assistant data and the Whisper and Piper models.
 - A browser for Home Assistant onboarding
+- `openssl`, for `make ca`
+- For HTTPS from other devices: ufw, and `avahi-utils` to publish the `ha.local` name
 - An Anthropic API key and internet access, for Claude and for `make test`. Neither is needed for the offline `Local` pipeline.
 - No GPU is required. The stack runs CPU-only.
 
@@ -40,10 +44,14 @@ The repository lives at `~/Code/nodots-home-ai/`. The data root lives beside it 
 ├── homeassistant/
 ├── whisper/
 ├── piper/
-└── ollama/
+├── ollama/
+├── caddy/
+└── caddy-root.crt
 ```
 
 The `.env` file is never committed and is created by `make init` with the real absolute path to `HOME_AI_DATA`.
+
+`caddy/` holds Caddy's local certificate authority, including its private key. The container creates `caddy/caddy` owned by root with mode 0700, so removing `~/home-ai` needs `sudo`. Losing `caddy/` means a new root certificate and installing it again on every device. `caddy-root.crt` is the public root certificate only, written by `make ca`.
 
 ## Scripts
 
@@ -89,6 +97,16 @@ The two standard invocations are `ha_create_pipeline.py` (the `Local` pipeline) 
 
 Note: This script selects only STT/TTS entities of the `wyoming` platform. It ignores others, such as `tts.google_translate_en_com`, which onboarding may add.
 
+### `ha_configure_http.py`
+
+Makes Home Assistant trust Caddy, the reverse proxy on its own host: sets `use_x_forwarded_for` and `trusted_proxies` `["127.0.0.1/32", "::1/128"]`. Without them HA answers 400 to every request Caddy forwards. HA 2026.9.3 keeps its HTTP settings in its own store and ignores `http:` YAML after a one-time import, so the script uses HA's WebSocket API: it stores the change as a pending config (which restarts HA), checks a forwarded request under it, then promotes it to stable. On any failure after the change is stored it rolls back to the stable config and exits non-zero. Prints one JSON object with `updated` and `restarted`.
+
+Idempotent: if the stable config already has both settings it prints `updated: false` and does not restart HA. Any other non-empty `trusted_proxies` is refused, not merged.
+
+Flags:
+- `--url` (optional): Home Assistant base URL, overriding `HA_URL` from `.env`
+- `--token` (optional): long-lived access token, overriding `HA_TOKEN` from `.env`. It is visible in the process list, so prefer `.env`.
+
 ### `ollama_pull.sh`
 
 Pulls `OLLAMA_MODEL` into the running `ollama` container, only if it is absent. Idempotent: reads from the environment when set and non-empty, otherwise from `${HOME_AI_DATA:-$HOME/home-ai}/.env`. Prints `already present: <model>` or `pulled: <model>` to stdout.
@@ -109,6 +127,98 @@ Speech is transcribed by Whisper and spoken by Piper on this host; only text is 
 
 Each spoken or typed question that Claude answers costs a fraction of a cent. `make test` needs internet access and calls Claude Haiku 4.5 a few times, a few cents per run.
 
+## HTTPS access
+
+Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
+
+- `https://ha.local`
+- `https://192.168.68.254`
+
+Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
+
+Caddy serves HTTP/1.1 and HTTP/2 on 443 only: no HTTP/3, no port 80 and no redirect from HTTP. Its admin API is off. Access from outside the home is out of scope.
+
+### `PROXY_HOSTS`
+
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.68.254`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+
+### Configuration changes
+
+`make up` does not recreate `caddy` when only the Caddyfile changes, because the Caddyfile is inline in `compose.yaml` (measured on Compose 5.5.0). After editing it, or after changing `PROXY_HOSTS`, recreate the container:
+
+```bash
+docker compose --env-file ~/home-ai/.env up -d --force-recreate caddy
+```
+
+With the admin API off there is no reload.
+
+### The `ha.local` name
+
+The host publishes `ha.local` over mDNS. A line in `/etc/avahi/hosts` does not work: avahi rejects it with "Local name collision", because it also publishes a reverse record for the address and the host's own name (`kens-nuc-10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.68.254` (`-R` publishes no reverse record). Install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
+
+```ini
+[Unit]
+Description=Publish ha.local over mDNS
+After=avahi-daemon.service
+Requires=avahi-daemon.service
+
+[Service]
+ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.68.254
+Restart=on-failure
+
+[Install]
+WantedBy=multi-user.target
+```
+
+and enable it with `sudo systemctl enable --now avahi-alias-ha`. The address is hard-coded in the unit; update it if the host's IP changes.
+
+### Firewall
+
+ufw admits 443 from the LAN only, over IPv4 and IPv6:
+
+```bash
+sudo ufw allow from 192.168.68.0/24 to any port 443 proto tcp
+sudo ufw allow from 2806:104e:c:1836::/64 to any port 443 proto tcp
+```
+
+The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. Only TCP 443 is needed.
+
+Whisper (10300), Piper (10200) and Ollama (11434) publish their ports on 127.0.0.1 only, so they are not reachable from the LAN over IPv4 or IPv6. Docker-published ports bypass ufw, so this is what closes them, not the firewall.
+
+### Installing the root certificate
+
+`make ca` copies Caddy's root certificate to `~/home-ai/caddy-root.crt` and prints its SHA-256 fingerprint. The root is "Caddy Local Authority - 2026 ECC Root", valid to 2036. Each host has its own root and fingerprint. Copy `caddy-root.crt` to each device, install it as below, and compare the fingerprint the device shows with the one `make ca` printed.
+
+**Chrome on Linux (deb package).** Chrome reads the NSS database in `~/.pki/nssdb`. If it does not exist yet, create it:
+
+```bash
+mkdir -p ~/.pki/nssdb && certutil -d sql:$HOME/.pki/nssdb -N --empty-password
+```
+
+Then import the root and check it; the second command prints its SHA-256 fingerprint:
+
+```bash
+certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n home-ai-caddy -i caddy-root.crt
+certutil -d sql:$HOME/.pki/nssdb -L -n home-ai-caddy
+```
+
+Quit Chrome fully and reopen it.
+
+**Firefox (snap).** Settings, Privacy & Security, Certificates, View Certificates, Authorities, Import. Choose `caddy-root.crt` and trust it for websites.
+
+**iPhone (Safari and Chrome alike).** Chrome on iOS uses the system trust store, so one install covers both.
+
+1. Get `caddy-root.crt` onto the phone by Mail or Files. Downloading it in Chrome does not offer the profile install.
+2. Settings, General, VPN & Device Management: install the profile. Compare the SHA-256 fingerprint under More Details.
+3. Settings, General, About, Certificate Trust Settings: enable full trust for the root.
+4. For Chrome, allow the microphone: Settings, Apps, Chrome, Microphone.
+
+**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.68.254`; `.local` names are unreliable on Android.
+
+### Proxy trust in Home Assistant
+
+HA answers 400 to a request carrying `X-Forwarded-For` from a peer it does not trust, and Caddy sends that header. `ha_configure_http.py` stores the trust for 127.0.0.1 and ::1 in HA's own HTTP config; see [Scripts](#ha_configure_httppy). A LAN peer is still not trusted.
+
 ## Tests and CI
 
 Run tests with `make test` (everything except gates) and `make gate` (gates only). Both accept `PYTEST_ARGS` to pass extra pytest arguments: `make test PYTEST_ARGS="-k audio"`.
@@ -119,19 +229,22 @@ Test markers:
 
 Any skipped test fails the session. CI runs `ruff check .` and `pytest -m "not stack and not gate"` on every PR and every push to `main`.
 
-Gates restart the stack. Never run `make down` or a gate while something else uses the stack. The four gates are:
+Gates restart the stack. Never run `make down` or a gate while something else uses the stack. The five gates are:
 - **V0**: the stack comes up, answers, restarts cleanly.
 - **V1**: speech in, HA answers, speech out, over the WebSocket API, with three refusal checks.
 - **V2**: the Ollama model persists across restart.
 - **VC**: speech through the preferred `Claude` pipeline: the time is answered locally, a general question is answered by Claude, and a device command reaches Claude and triggers no service call.
+- **VN**: Home Assistant over HTTPS through Caddy, trusting only `caddy-root.crt`: the frontend loads, the WebSocket API authenticates, text and spoken runs on `Claude` work, HA's stored HTTP config trusts only the local proxy, and Whisper, Piper and Ollama listen on 127.0.0.1 only. It needs `make ca` and `ha_configure_http.py` to have run.
 
-Running `make gate` restarts the stack four times, once per gate. The V3 walkthrough measured 54.65 s for V0, V1 and V2; VC alone took 40.22 s in its verification run. pytest prints no output for a gate until that gate finishes, which can make the run appear stalled for about 20 s at a time. Use `make gate PYTEST_ARGS="-s"` to see each gate's phase log live.
+Running `make gate` restarts the stack five times, once per gate. The V3 walkthrough measured 54.65 s for V0, V1 and V2; VC alone took 40.22 s in its verification run; all five took 207.23 s in VN's verification run. pytest prints no output for a gate until that gate finishes, which can make the run appear stalled for about 20 s at a time. Use `make gate PYTEST_ARGS="-s"` to see each gate's phase log live.
 
 ## Corrections to the setup doc
 
 The frozen document `docs/home-ai-server-setup.md` describes the original manual setup. These differences apply here:
 
 - HA reaches Whisper and Piper at `127.0.0.1`, not the LAN IP, because HA runs in host network mode.
+- Whisper, Piper and Ollama publish their ports on `127.0.0.1` only, not on every interface, so they are not reachable from the LAN.
+- A `caddy` service, not in the doc, serves HA over HTTPS; see [HTTPS access](#https-access).
 - Data lives in `~/home-ai`, set by `HOME_AI_DATA`, not beside `compose.yaml`.
 - `TZ`, `WHISPER_MODEL` and `PIPER_VOICE` come from `.env`.
 - The `Local` pipeline's TTS language is `en_US`, because Piper lists voices only under `en_US`.

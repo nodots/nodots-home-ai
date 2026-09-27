@@ -4,7 +4,8 @@ One ordered sequence against the host-wide singleton stack:
 
     make down -> make up -> readiness (four services, HA /api/ 401 without a
     token, the `Local` pipeline listed) -> both setup scripts re-run and create
-    nothing -> positive run (what-time-is-it.wav through `Local`, stt -> tts)
+    nothing, with a wait for the Wyoming STT and TTS entities before the
+    pipeline script -> positive run (what-time-is-it.wav through `Local`, stt -> tts)
     -> TTS URL fetched (MP3) -> decoded by the HA container's ffmpeg -> Whisper
     transcribes it -> negative 1 (run on an unauthenticated socket) ->
     negative 2 (unknown pipeline id) -> negative 3 (kitchen-light.wav: error
@@ -44,6 +45,23 @@ Verified against home-assistant/core tag 2026.9.3
   `requires_auth = False`.
 - websocket_api/auth.py:85-94: a first message that is not `auth` is answered
   with `auth_invalid` and the connection is closed.
+
+Why the pipeline script needs its own wait (same tag, homeassistant/):
+- components/wyoming/__init__.py:45-48 and wyoming/data.py:13-17, 101-133: an
+  entry's setup Describes its server (up to 4 tries, 2 s apart) and raises
+  ConfigEntryNotReady if none answers.
+- config_entries.py:839-880: that entry goes to setup_retry with a
+  `2**tries * 5` s backoff (capped at 600 s); before RUNNING the retry waits for
+  EVENT_HOMEASSISTANT_STARTED, which core.py:560-562 fires with RUNNING.
+- helpers/entity_registry.py:443-468, 2704-2718: at start every registered
+  entity without a state gets `unavailable` with `restored: true`, so
+  `tts.piper` is in the registry while its engine is not loaded.
+- components/tts/__init__.py:1487-1495: `tts/engine/voices` answers
+  `not_found` ("tts engine tts.piper not found") until the entity loads; the
+  pipeline script waits 30 s for that and then exits non-zero.
+So RUNNING, HA's 401, the `Local` listing and a Piper Describe from the host can
+all hold while the Piper entry sits in a backoff longer than 30 s.
+`wait_engines` polls until the selected entities are not `unavailable`.
 
 The token is read once, held in `_Secret` (whose `repr` is redacted) and never
 passed as a bare argument, printed, or put in an assertion message: pytest
@@ -229,14 +247,23 @@ def local_pipelines(listing: dict) -> list[dict]:
     return [p for p in listing["pipelines"] if p["name"] == PIPELINE_NAME]
 
 
-def wyoming_engines(token: _Secret, ha: HaClient) -> dict[str, str]:
-    """Return {"stt": id, "tts": id}: the one enabled, live ``wyoming`` entity of each domain."""
+def wyoming_candidates(token: _Secret) -> dict[str, list[str]]:
+    """{"stt": [...], "tts": [...]}: enabled registry entities of platform ``wyoming``.
+
+    The same selection ``scripts/ha_create_pipeline.py`` makes (``select_engines``).
+    """
     registry = ws_command(token, {"type": "config/entity_registry/list"})
     found: dict[str, list[str]] = {"stt": [], "tts": []}
     for item in registry:
         domain = item["entity_id"].split(".", 1)[0]
         if domain in found and item.get("platform") == ENGINE_PLATFORM and item.get("disabled_by") is None:
             found[domain].append(item["entity_id"])
+    return found
+
+
+def wyoming_engines(token: _Secret, ha: HaClient) -> dict[str, str]:
+    """Return {"stt": id, "tts": id}: the one enabled, live ``wyoming`` entity of each domain."""
+    found = wyoming_candidates(token)
     assert all(len(ids) == 1 for ids in found.values()), (
         f"expected exactly one enabled {ENGINE_PLATFORM} stt.* and tts.* entity, found {found}"
     )
@@ -451,6 +478,55 @@ def wait_ready(token: _Secret) -> float:
     return elapsed
 
 
+def engines_probe(token: _Secret, ha: HaClient) -> tuple[dict[str, list[str]], dict[str, str]]:
+    """Return (candidates, {probe: reason}) for the Wyoming STT and TTS engines; pending empty when live.
+
+    Live means exactly one candidate per domain (the selection the pipeline
+    script makes) whose state exists and is not ``unavailable``. A registered
+    entity whose config entry has not loaded yet holds the ``unavailable``
+    state the entity registry writes at start, flagged ``restored``.
+    """
+    try:
+        found = wyoming_candidates(token)
+    except (RuntimeError, AssertionError, json.JSONDecodeError) as error:
+        return {}, {"ha:entity registry": f"{type(error).__name__}: {error}"}
+    pending: dict[str, str] = {}
+    for domain, ids in found.items():
+        if len(ids) != 1:
+            pending[f"{domain}.* {ENGINE_PLATFORM}"] = f"found {ids}, want exactly one"
+            continue
+        try:
+            state = ha.get(f"/api/states/{ids[0]}")
+        except RuntimeError as error:
+            pending[ids[0]] = f"{type(error).__name__}: {error}"
+            continue
+        if state["state"] == "unavailable":
+            restored = " (restored)" if state["attributes"].get("restored") else ""
+            pending[ids[0]] = f"state 'unavailable'{restored}"
+    return found, pending
+
+
+def wait_engines(token: _Secret, ha: HaClient) -> dict[str, list[str]]:
+    """Poll until the Wyoming STT and TTS entities the pipeline script selects are live.
+
+    HA reaches RUNNING, and V1's readiness passes, while the Piper or Whisper
+    config entry can still be in setup_retry (see the module docstring); the
+    pipeline script then finds ``tts.piper`` in the registry but gets
+    ``not_found`` for its engine. This wait bounds that; it does not retry the script.
+    """
+    started = time.monotonic()
+    deadline = started + READINESS_TIMEOUT
+    found, pending = engines_probe(token, ha)
+    while pending and time.monotonic() < deadline:
+        time.sleep(POLL_INTERVAL)
+        found, pending = engines_probe(token, ha)
+    elapsed = time.monotonic() - started
+    log(f"wyoming engines {'live' if not pending else 'NOT live'} after {elapsed:.1f}s: "
+        f"{found}; pending={pending}")
+    assert not pending, f"wyoming stt/tts engines not live within {READINESS_TIMEOUT}s: {pending}"
+    return found
+
+
 def compose_containers(redacted_env: RedactedEnv) -> set[str]:
     """Every service's container_name from `docker compose --env-file <.env> config`.
 
@@ -540,6 +616,7 @@ def test_v1_voice_speech_to_ha_to_speech(redacted_env: RedactedEnv, token: _Secr
     assert sorted(o["entry_id"] for o in outcomes) == entries_before
     assert wyoming_entry_ids(ha) == entries_before, "wyoming config entries changed"
 
+    wait_engines(token, ha)
     pipeline_script = run_script(CREATE_PIPELINE)
     assert pipeline_script.stdout.strip() == local_id
     assert not re.search(r"^created ", pipeline_script.stderr, re.MULTILINE), "ha_create_pipeline created a pipeline"

@@ -556,7 +556,9 @@ def test_vn_https_end_to_end_exposure_closed(
         f"an unauthenticated socket received a result or event: {received}"
     )
     assert received[-1] == "<closed>", "the unauthenticated socket was not closed"
-    assert any(isinstance(m, dict) and m.get("type") == "auth_invalid" for m in received) or received[1:] == ["<closed>"]
+    assert any(isinstance(m, dict) and m.get("type") == "auth_invalid" for m in received) or received[1:] == ["<closed>"], (
+        f"the unauthenticated socket was neither answered auth_invalid nor closed at once: {received}"
+    )
 
     # 8. HA's stored HTTP config, read over WSS.
     current = wss_command(pinned, token, {"type": "http/config"})

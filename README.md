@@ -14,7 +14,7 @@ A local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack fo
 8. Run `.venv/bin/python scripts/ha_add_anthropic.py`, which adds HA's Anthropic integration from the key and makes its conversation agent answer-only.
 9. Run `.venv/bin/python scripts/ha_create_pipeline.py`, which creates the `Local` Assist pipeline and leaves the preferred pipeline alone.
 10. Run `.venv/bin/python scripts/ha_create_pipeline.py --name Claude --agent anthropic --prefer-local-intents --set-preferred`, which creates the `Claude` pipeline and makes it the preferred one.
-11. Run `.venv/bin/python scripts/ha_add_whois_trigger.py`, which sends "who is …" questions to Claude; see [Who-is questions](#who-is-questions).
+11. Run `.venv/bin/python scripts/ha_add_whois_trigger.py`, which sends "who is …" questions on the `Claude` pipeline to Claude; see [Who-is questions](#who-is-questions).
 12. Run `.venv/bin/python scripts/ha_configure_http.py`, which makes HA trust Caddy as a proxy on this host. Its first run restarts HA.
 13. `make ca`, which exports Caddy's root certificate to `~/home-ai/caddy-root.crt` and prints its fingerprint. Install it on each device as described in [HTTPS access](#https-access).
 14. Run `scripts/ollama_pull.sh`, which pulls `OLLAMA_MODEL` (qwen3:8b, about 5 GB).
@@ -100,7 +100,7 @@ Note: This script selects only STT/TTS entities of the `wyoming` platform. It ig
 
 ### `ha_add_whois_trigger.py`
 
-Creates or updates one Home Assistant automation, "Who-is questions to Claude" (id `home_ai_whois_to_claude`), through HA's automation config API. Its conversation trigger matches "who is {question}" and "who's {question}", passes the whole sentence to the Claude conversation agent with `conversation.process`, and returns the agent's answer as the reply. The agent is found as `ha_add_anthropic.py` finds it: the conversation agent of the single, loaded Anthropic entry. The script exits with an error, writing nothing, if there is no such agent. Prints one JSON object with `created` and `updated`.
+Creates or updates one Home Assistant automation, "Who-is questions to Claude" (id `home_ai_whois_to_claude`), through HA's automation config API. Its conversation trigger matches "who is {question}" and "who's {question}", and branches on the agent of the pipeline that asked. On the Claude conversation agent it passes the whole sentence to that agent with `conversation.process` and returns the agent's answer as the reply. On any other agent, such as `Local`'s, it replies "I can only answer that on the Claude pipeline." and calls nothing. The agent is found as `ha_add_anthropic.py` finds it: the conversation agent of the single, loaded Anthropic entry. The script exits with an error, writing nothing, if there is no such agent. Prints one JSON object with `created` and `updated`.
 
 Idempotent: if the stored automation already matches it changes nothing; if it differs in any way it is rewritten whole. HA writes `automations.yaml` itself; the script never edits that file.
 
@@ -124,22 +124,24 @@ Pulls `OLLAMA_MODEL` into the running `ollama` container, only if it is absent. 
 
 ## Claude
 
-The `Claude` pipeline is the preferred one, so it is what HA uses unless you pick another. It tries HA's own intents first, such as the time or a device command, and passes only a request that none of them matches to Claude. A device command that matches no device, such as "turn on the kitchen light" when there is no kitchen light, also reaches Claude, which can answer but cannot act. The `Local` pipeline can be selected in the Assist dialog; it is offline except for "who is …" questions, described next.
+The `Claude` pipeline is the preferred one, so it is what HA uses unless you pick another. It tries HA's own intents first, such as the time or a device command, and passes only a request that none of them matches to Claude. A device command that matches no device, such as "turn on the kitchen light" when there is no kitchen light, also reaches Claude, which can answer but cannot act. The `Local` pipeline remains fully offline, and can be selected in the Assist dialog.
 
 ### Who-is questions
 
-HA's own intents treat any "who is …" question as a question about who is in a zone, so without help the `Claude` pipeline answers "who is the president of Mexico" locally with "Not any". The automation from `ha_add_whois_trigger.py` catches every question that starts "who is" or "who's" before HA's intents do and passes it to Claude. The agent stays answer-only and the pipeline still tries HA's own intents first for everything else.
+HA's own intents treat any "who is …" question as a question about who is in a zone, so without help the `Claude` pipeline answers "who is the president of Mexico" locally with "Not any". The automation from `ha_add_whois_trigger.py` catches every question that starts "who is" or "who's" before HA's intents do. On the `Claude` pipeline it passes the question to Claude. The agent stays answer-only and the pipeline still tries HA's own intents first for everything else.
+
+The automation's trigger also fires on the `Local` pipeline, because HA's own agent checks sentence triggers too. There it replies "I can only answer that on the Claude pipeline." and sends nothing out of the house, so `Local` stays offline for "who is …" questions.
 
 The trade-offs:
 
-- Presence questions such as "who is home" also go to Claude, which cannot see who is home. HA has no presence to report today (its one person's state is `unknown`), so it could not answer them either.
-- The automation applies on every pipeline, `Local` included: a "who is …" question on `Local` is also sent to Anthropic.
+- On `Claude`, presence questions such as "who is home" also go to Claude, which cannot see who is home. HA has no presence to report today (its one person's state is `unknown`), so it could not answer them either.
+- On `Local`, "who is …" questions, presence ones included, get the fixed reply instead of HA's own answer.
 
 ### What leaves the house
 
 Speech is transcribed by Whisper and spoken by Piper on this host; only text is sent. With the `Claude` pipeline:
 
-1. The text of any request HA cannot answer locally is sent to Anthropic, and so is every question that starts "who is" or "who's". The who-is questions are sent from the `Local` pipeline too.
+1. The text of any request HA cannot answer locally is sent to Anthropic, and so is every question that starts "who is" or "who's".
 2. Earlier turns from the same conversation session (about 5 minutes) go with it, including ones HA answered locally, plus a system prompt that includes the current date and time.
 3. HA stores the API key in plain text in its own storage under `~/home-ai/homeassistant/.storage`.
 
@@ -253,7 +255,7 @@ Gates restart the stack. Never run `make down` or a gate while something else us
 - **V0**: the stack comes up, answers, restarts cleanly.
 - **V1**: speech in, HA answers, speech out, over the WebSocket API, with three refusal checks.
 - **V2**: the Ollama model persists across restart.
-- **VC**: speech through the preferred `Claude` pipeline: the time is answered locally, a general question is answered by Claude, a typed "who is …" question is answered by Claude through the who-is automation, and a device command reaches Claude and triggers no service call.
+- **VC**: speech through the preferred `Claude` pipeline: the time is answered locally, a general question is answered by Claude, a typed "who is …" question is answered by Claude through the who-is automation and refused on `Local` without a service call, and a device command reaches Claude and triggers no service call.
 - **VN**: Home Assistant over HTTPS through Caddy, trusting only `caddy-root.crt`: the frontend loads, the WebSocket API authenticates, text and spoken runs on `Claude` work, HA's stored HTTP config trusts only the local proxy, and Whisper, Piper and Ollama listen on 127.0.0.1 only. It needs `make ca` and `ha_configure_http.py` to have run.
 
 Running `make gate` restarts the stack five times, once per gate. The V3 walkthrough measured 54.65 s for V0, V1 and V2; VC alone took 40.22 s in its verification run; all five took 207.23 s in VN's verification run. pytest prints no output for a gate until that gate finishes, which can make the run appear stalled for about 20 s at a time. Use `make gate PYTEST_ARGS="-s"` to see each gate's phase log live.

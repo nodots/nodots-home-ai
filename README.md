@@ -132,14 +132,14 @@ HA's own intents treat any "who is …" question as a question about who is in a
 
 The trade-offs:
 
-- Presence questions such as "who is home" also go to Claude, which cannot see who is home. Nobody is tracked in HA today, so HA could not answer them either.
+- Presence questions such as "who is home" also go to Claude, which cannot see who is home. HA has no presence to report today (its one person's state is `unknown`), so it could not answer them either.
 - The automation applies on every pipeline, `Local` included: a "who is …" question on `Local` is also sent to Anthropic.
 
 ### What leaves the house
 
 Speech is transcribed by Whisper and spoken by Piper on this host; only text is sent. With the `Claude` pipeline:
 
-1. The text of any request HA cannot answer locally is sent to Anthropic, and so is every question that starts "who is" or "who's", on any pipeline.
+1. The text of any request HA cannot answer locally is sent to Anthropic, and so is every question that starts "who is" or "who's". The who-is questions are sent from the `Local` pipeline too.
 2. Earlier turns from the same conversation session (about 5 minutes) go with it, including ones HA answered locally, plus a system prompt that includes the current date and time.
 3. HA stores the API key in plain text in its own storage under `~/home-ai/homeassistant/.storage`.
 

@@ -26,12 +26,14 @@ Steps:
    writes ``automations.yaml`` itself and reloads that automation.
 4. In every case, wait up to 60 s for an ``automation.*`` state whose ``id``
    attribute is ``AUTOMATION_ID``, whose state is ``on``, and whose loaded
-   config (WebSocket ``automation/config``) equals the stored one.
+   config (WebSocket ``automation/config``) equals the stored one. While HA
+   reloads a changed automation it removes the entity before re-adding it, so
+   a ``not_found`` from ``automation/config`` during the wait is polled past.
 
 Prints one JSON object on stdout: ``automation_id``, ``entity_id``,
 ``agent_id``, ``created`` and ``updated``. Diagnostics go to stderr. The token
-is never printed. This script never opens a file under the data root: HA's
-config API is the only writer of ``automations.yaml``.
+is never printed. The only file this script reads is ``${HOME_AI_DATA}/.env``,
+and it writes none: HA's config API is the only writer of ``automations.yaml``.
 
 Verified against Home Assistant 2026.9.3 (the NUC's container,
 /usr/src/homeassistant/homeassistant/):
@@ -47,7 +49,8 @@ Verified against Home Assistant 2026.9.3 (the NUC's container,
 - components/automation/__init__.py:333-338: the entity's state carries its
   config id as the ``id`` attribute; :1248-1269: WebSocket ``automation/config``
   returns ``{"config": raw_config}``; automation/config.py:102, :185: the raw
-  config is the stored item as read.
+  config is the stored item as read. :1206-1223: reloading one changed
+  automation removes its entity, then adds a new one.
 - components/conversation/trigger.py:77-88: ``command`` sentences are
   validated (no punctuation, parseable); :132-155: ``trigger.sentence`` is the
   input text, and the run's ``conversation_response`` is the reply.
@@ -73,7 +76,7 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 
 import ha_add_anthropic as anthropic
 from helpers.env import require
-from helpers.ha_client import HaClient, HaHttpError
+from helpers.ha_client import HaClient, HaCommandError, HaHttpError
 
 AUTOMATION_ID = "home_ai_whois_to_claude"
 CONFIG_PATH = f"/api/config/automation/config/{AUTOMATION_ID}"
@@ -161,7 +164,13 @@ def wait_loaded(client: HaClient, wanted: dict) -> str:
             entity = _automation_entity(client)
             loaded = None
             if entity is not None:
-                loaded = asyncio.run(client.ws_call(AUTOMATION_CONFIG_WS, entity_id=entity["entity_id"]))["config"]
+                try:
+                    loaded = asyncio.run(client.ws_call(AUTOMATION_CONFIG_WS, entity_id=entity["entity_id"]))["config"]
+                except HaCommandError as err:
+                    # A reload removes a changed automation before re-adding it
+                    # (automation/__init__.py:1218-1221): the entity listed a moment
+                    # ago can be not_found now. Keep polling.
+                    print(f"{entity['entity_id']} not readable yet: {err}", file=sys.stderr)
                 if entity["state"] == "on" and loaded == wanted:
                     return entity["entity_id"]
             if time.monotonic() >= deadline:

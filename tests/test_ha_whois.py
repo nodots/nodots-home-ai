@@ -125,6 +125,8 @@ class StubHa:
         self.requests: list[tuple[str, str, Any]] = []
         self.ws_types: list[str] = []
         self.loaded_reads = 0
+        self._ws_gap = 0
+        self.not_found_served = 0
         self._lock = threading.Lock()
         stub = self
 
@@ -180,6 +182,11 @@ class StubHa:
             if method == "POST" and path == CONFIG_PATH:
                 # components/config/automation.py:59-99: the whole item is replaced.
                 self.stored = {"id": AUTOMATION_ID, **body}
+                if self.loaded is not None:
+                    # automation/__init__.py:1218-1221: a changed automation is removed,
+                    # then re-added; a state listed just before the removal names an
+                    # entity that automation/config no longer finds.
+                    self._ws_gap = 1
                 if not self.never_loads:
                     self._pending = self.stored
                     self._lag_left = self.lag
@@ -214,6 +221,10 @@ class StubHa:
     def _automation_config(self, entity_id: str) -> dict[str, Any] | None:
         with self._lock:
             self._tick()
+            if self._ws_gap > 0:
+                self._ws_gap -= 1
+                self.not_found_served += 1
+                return None
             if entity_id != AUTOMATION_ENTITY or self.loaded is None:
                 return None
             return {"config": self.loaded}
@@ -426,6 +437,8 @@ def test_stub_drift_is_rewritten_whole(stub_env, data_dir, change):
     assert stub.writes() == [("POST", CONFIG_PATH)]
     assert stub.posts() == [(CONFIG_PATH, expected_payload(AGENT))]
     assert stub.stored == expected_stored(AGENT)
+    # The reload's remove-then-add window was hit and waited through.
+    assert stub.not_found_served == 1
     reported = json.loads(proc.stdout)
     assert (reported["created"], reported["updated"]) == (False, True)
     _assert_automations_file_untouched(data_dir)

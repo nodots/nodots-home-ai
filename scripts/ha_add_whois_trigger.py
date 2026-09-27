@@ -11,6 +11,15 @@ returns its answer with ``set_conversation_response``, makes those questions
 reach Claude while ``prefer_local_intents`` stays on and the agent stays
 answer-only.
 
+Sentence triggers also run for HA's own agent
+(conversation/default_agent.py:476-488), so the actions are a ``choose`` on
+``trigger.user_input.agent_id``, which the pipeline sets to its own agent's id
+(assist_pipeline/pipeline.py:1209-1218; ``conversation.claude_conversation`` on
+the ``Claude`` pipeline, observed in a trace). Only the Claude agent's id
+forwards the question; any other agent, such as ``Local``'s, is answered "I
+can only answer that on the Claude pipeline." with no service call, so
+``Local`` stays offline.
+
 Steps:
 
 1. Resolve the Claude conversation entity as ``scripts/ha_add_anthropic.py``
@@ -82,6 +91,7 @@ AUTOMATION_ID = "home_ai_whois_to_claude"
 CONFIG_PATH = f"/api/config/automation/config/{AUTOMATION_ID}"
 STATES_PATH = "/api/states"
 AUTOMATION_CONFIG_WS = "automation/config"
+LOCAL_REPLY = "I can only answer that on the Claude pipeline."
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 1.0
 POLL_REQUEST_TIMEOUT = 10.0
@@ -92,7 +102,12 @@ class TriggerFailed(RuntimeError):
 
 
 def payload(agent_id: str) -> dict:
-    """The automation, as posted to HA's config API (HA adds ``id``)."""
+    """The automation, as posted to HA's config API (HA adds ``id``).
+
+    Only a run whose calling agent is the Claude agent forwards the question;
+    any other agent (``Local``'s ``conversation.home_assistant``) gets
+    ``LOCAL_REPLY`` and no service is called, so ``Local`` stays offline.
+    """
     return {
         "alias": "Who-is questions to Claude",
         "mode": "parallel",
@@ -104,11 +119,26 @@ def payload(agent_id: str) -> dict:
         ],
         "actions": [
             {
-                "action": "conversation.process",
-                "data": {"agent_id": agent_id, "text": "{{ trigger.sentence }}"},
-                "response_variable": "answer",
-            },
-            {"set_conversation_response": "{{ answer.response.speech.plain.speech }}"},
+                "choose": [
+                    {
+                        "conditions": [
+                            {
+                                "condition": "template",
+                                "value_template": f"{{{{ trigger.user_input.agent_id == '{agent_id}' }}}}",
+                            }
+                        ],
+                        "sequence": [
+                            {
+                                "action": "conversation.process",
+                                "data": {"agent_id": agent_id, "text": "{{ trigger.sentence }}"},
+                                "response_variable": "answer",
+                            },
+                            {"set_conversation_response": "{{ answer.response.speech.plain.speech }}"},
+                        ],
+                    }
+                ],
+                "default": [{"set_conversation_response": LOCAL_REPLY}],
+            }
         ],
     }
 

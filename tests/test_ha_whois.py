@@ -58,8 +58,43 @@ AGENT = "conversation.claude_conversation_2"
 AUTOMATION_ENTITY = "automation.who_is_questions_to_claude"
 
 
+LOCAL_REPLY = "I can only answer that on the Claude pipeline."
+
+
 def expected_payload(agent: str) -> dict[str, Any]:
-    """The automation exactly as issue #74 specifies it."""
+    """The automation exactly as issue #74's amendment specifies it: Claude only for the Claude agent."""
+    return {
+        "alias": "Who-is questions to Claude",
+        "mode": "parallel",
+        "triggers": [{"trigger": "conversation", "command": ["who is {question}", "who's {question}"]}],
+        "actions": [
+            {
+                "choose": [
+                    {
+                        "conditions": [
+                            {
+                                "condition": "template",
+                                "value_template": "{{ trigger.user_input.agent_id == '" + agent + "' }}",
+                            }
+                        ],
+                        "sequence": [
+                            {
+                                "action": "conversation.process",
+                                "data": {"agent_id": agent, "text": "{{ trigger.sentence }}"},
+                                "response_variable": "answer",
+                            },
+                            {"set_conversation_response": "{{ answer.response.speech.plain.speech }}"},
+                        ],
+                    }
+                ],
+                "default": [{"set_conversation_response": LOCAL_REPLY}],
+            }
+        ],
+    }
+
+
+def pre_amendment_payload(agent: str) -> dict[str, Any]:
+    """The payload before the amendment, as installed on existing hosts: Claude on every pipeline."""
     return {
         "alias": "Who-is questions to Claude",
         "mode": "parallel",
@@ -414,8 +449,15 @@ def test_stub_unchanged_sends_nothing(stub_env, data_dir):
 
 def _drifted(change: str) -> dict[str, Any]:
     stored = expected_stored(AGENT)
-    if change == "stale agent":
-        stored["actions"][0]["data"]["agent_id"] = "conversation.claude_conversation"
+    branch = stored["actions"][0]["choose"][0]
+    if change == "pre-amendment payload":
+        stored = {"id": AUTOMATION_ID, **pre_amendment_payload(AGENT)}
+    elif change == "stale agent in the call":
+        branch["sequence"][0]["data"]["agent_id"] = "conversation.claude_conversation"
+    elif change == "stale agent in the condition":
+        branch["conditions"][0]["value_template"] = "{{ trigger.user_input.agent_id == 'conversation.claude_conversation' }}"
+    elif change == "default forwards":
+        stored["actions"][0]["default"] = branch["sequence"]
     elif change == "extra key":
         stored["description"] = "edited in the UI"
     elif change == "sentence removed":
@@ -423,11 +465,23 @@ def _drifted(change: str) -> dict[str, Any]:
     elif change == "mode":
         stored["mode"] = "single"
     elif change == "response template":
-        stored["actions"][1] = {"set_conversation_response": "{{ answer }}"}
+        branch["sequence"][1] = {"set_conversation_response": "{{ answer }}"}
     return stored
 
 
-@pytest.mark.parametrize("change", ["stale agent", "extra key", "sentence removed", "mode", "response template"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "pre-amendment payload",
+        "stale agent in the call",
+        "stale agent in the condition",
+        "default forwards",
+        "extra key",
+        "sentence removed",
+        "mode",
+        "response template",
+    ],
+)
 def test_stub_drift_is_rewritten_whole(stub_env, data_dir, change):
     with StubHa(stored=_drifted(change)) as stub:
         proc = _run_script(stub, stub_env)
@@ -512,7 +566,7 @@ def test_stub_reload_that_never_applies_fails_after_bounded_wait(data_dir, monke
     monkeypatch.setattr(script, "POLL_SECONDS", 0.2)
 
     started = time.monotonic()
-    with StubHa(stored=_drifted("stale agent"), never_loads=True) as stub:
+    with StubHa(stored=_drifted("stale agent in the call"), never_loads=True) as stub:
         code = script.main(["--url", stub.url, "--token", STUB_TOKEN])
     elapsed = time.monotonic() - started
     out, err = capsys.readouterr()

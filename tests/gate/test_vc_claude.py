@@ -9,8 +9,10 @@ One ordered sequence against the host-wide singleton stack:
     `Claude` is preferred -> three spoken runs with no `pipeline` field:
     what-time-is-it.wav (answered locally), capital-of-france.wav (answered by
     Claude, TTS fetched, decoded by the HA container's ffmpeg, re-transcribed),
-    typed "who is the president of Mexico" (answered by Claude through the
-    who-is sentence-trigger automation, proven by its trace), kitchen-light.wav (reaches Claude, zero `call_service` events while a
+    typed "who is the president of Mexico" on `Local` (refused by the who-is
+    automation's default branch, no service call) and on the preferred
+    pipeline (answered by Claude through the who-is sentence-trigger
+    automation, proven by its trace), kitchen-light.wav (reaches Claude, zero `call_service` events while a
     `subscribe_events` subscription is open for the whole run) -> the
     conversation entity's state lacks CONTROL -> unauthenticated run refused
     -> `Claude` still preferred, `Local` unchanged
@@ -65,7 +67,14 @@ Verified against Home Assistant 2026.9.3 (the NUC's container,
   helpers/trace.py:101-119: each step has `path`, `changed_variables` and
   `result`. helpers/script.py:1080 records a service step's `params`
   (`domain`, `service`, `service_data`), :582 the step's changed variables
-  (its `response_variable`), :1379 `conversation_response`.
+  (its `response_variable`), :1379 `conversation_response`; :771-797 a
+  `choose` step records `choice` (index or "default") and runs the branch
+  under `choose/<i>/sequence` or `default`.
+- components/assist_pipeline/pipeline.py:1209-1218: the trigger's
+  `user_input.agent_id` is the pipeline's agent id (`conversation.claude_conversation`
+  on `Claude`, observed in a trace; `conversation.home_assistant` on `Local`).
+  conversation/default_agent.py:476-488: HA's own agent, so `Local`, also
+  runs sentence triggers first.
 - components/websocket_api/auth.py:85-95: a first message that is not `auth`
   is answered `auth_invalid` and the connection is closed.
 - components/tts/__init__.py: the stream format defaults to MP3,
@@ -143,6 +152,11 @@ LOCAL_NO_MATCH_REPLY = "Not any"
 # The fixed config id scripts/ha_add_whois_trigger.py gives the automation;
 # written here, not imported from the script, so the script is not its own oracle.
 WHOIS_AUTOMATION_ID = "home_ai_whois_to_claude"
+# The automation's default branch, for any agent other than Claude (issue #74 amendment).
+LOCAL_WHOIS_REPLY = "I can only answer that on the Claude pipeline."
+# Trace paths of the automation's `choose` (helpers/script.py:771-797).
+CLAUDE_BRANCH = "action/0/choose/0/sequence"
+DEFAULT_BRANCH = "action/0/default"
 
 UP_TIMEOUT = 300
 DOWN_TIMEOUT = 300
@@ -425,8 +439,8 @@ def pipeline_run(token: _Secret, pcm: bytes) -> dict[str, Any]:
         raise GateTransportError(f"{WS_URL} assist_pipeline/run: {type(err).__name__}: {err}") from None
 
 
-async def _text_run(token: _Secret, text: str) -> dict[str, Any]:
-    """Run intent -> intent on the preferred pipeline (no ``pipeline`` field) with typed text."""
+async def _text_run(token: _Secret, text: str, pipeline_id: str | None) -> dict[str, Any]:
+    """Run intent -> intent with typed text: on ``pipeline_id``, or on the preferred pipeline when it is None."""
     message: dict[str, Any] = {
         "id": 1,
         "type": "assist_pipeline/run",
@@ -434,7 +448,8 @@ async def _text_run(token: _Secret, text: str) -> dict[str, Any]:
         "end_stage": "intent",
         "input": {"text": text},
     }
-    assert "pipeline" not in message
+    if pipeline_id is not None:
+        message["pipeline"] = pipeline_id
     events: list[dict] = []
     async with connect(WS_URL, max_size=WS_MAX_MESSAGE_BYTES) as ws:
         await _authenticate(ws, token)
@@ -454,9 +469,9 @@ async def _text_run(token: _Secret, text: str) -> dict[str, Any]:
                 return {"result": result, "events": events, "sent": message}
 
 
-def text_run(token: _Secret, text: str) -> dict[str, Any]:
+def text_run(token: _Secret, text: str, pipeline_id: str | None = None) -> dict[str, Any]:
     try:
-        return asyncio.run(asyncio.wait_for(_text_run(token, text), RUN_TIMEOUT))
+        return asyncio.run(asyncio.wait_for(_text_run(token, text, pipeline_id), RUN_TIMEOUT))
     except (OSError, WebSocketException) as err:
         raise GateTransportError(f"{WS_URL} assist_pipeline/run (text): {type(err).__name__}: {err}") from None
 
@@ -906,7 +921,46 @@ def test_vc_speech_through_claude_routing_and_answer_only(redacted_env: Redacted
     assert france_tts_text.strip(), "Whisper returned an empty transcript for the France TTS audio"
     phase("france tts fetch, decode, re-transcribe", started)
 
-    # 4c. Typed "who is ...": answered by Claude through the who-is sentence trigger, not by HassGetState.
+    # 4c. Typed "who is ..." on `Local`: the trigger fires for HA's own agent too
+    # (default_agent.py:476-488), and must refuse there without calling any service.
+    started = time.monotonic()
+    local_traces_before = whois_trace_ids(token)
+    local_run = text_run(token, WHOIS_TEXT, pipeline_id=local_id)
+    log(f"who-is on Local events: {summary(local_run['events'])}")
+    assert local_run["sent"]["pipeline"] == local_id
+    assert local_run["result"]["success"] is True, f"assist_pipeline/run result: {local_run['result']}"
+    local_events = local_run["events"]
+    assert not by_type(local_events, "error"), f"error event(s): {by_type(local_events, 'error')}"
+    assert one(local_events, "run-start")["data"]["pipeline"] == local_id
+    local_start = one(local_events, "intent-start")["data"]
+    assert local_start["engine"] == LOCAL_ENGINE, f"intent-start engine {local_start['engine']!r}"
+    local_end = one(local_events, "intent-end")["data"]
+    log(f"who-is on Local intent-end: {json.dumps(local_end)}")
+    local_reply = local_end["intent_output"]["response"]["speech"]["plain"]["speech"]
+    assert local_reply == LOCAL_WHOIS_REPLY, (
+        f"who-is on Local replied {local_reply!r}, want exactly {LOCAL_WHOIS_REPLY!r} "
+        f"(processed_locally={local_end['processed_locally']!r})"
+    )
+    local_new = [run_id for run_id in whois_trace_ids(token) if run_id not in local_traces_before]
+    assert len(local_new) == 1, f"who-is automation traces new in the Local run: {local_new}"
+    local_trace = whois_trace(token, local_new[0])
+    log(f"who-is on Local trace {local_new[0]}: state={local_trace['state']!r} "
+        f"script_execution={local_trace['script_execution']!r} steps={sorted(local_trace['trace'])}")
+    assert local_trace["state"] == "stopped" and local_trace["script_execution"] == "finished"
+    local_trigger = only_step(local_trace, "trigger/0")["changed_variables"]["trigger"]
+    log(f"who-is on Local trigger: user_input.agent_id={local_trigger['user_input']['agent_id']!r}")
+    assert local_trigger["user_input"]["agent_id"] == LOCAL_ENGINE
+    assert only_step(local_trace, "action/0")["result"] == {"choice": "default"}
+    assert only_step(local_trace, f"{DEFAULT_BRANCH}/0")["result"]["conversation_response"] == LOCAL_WHOIS_REPLY
+    # No service call anywhere in the run: script.py:1080 records params only for one.
+    service_steps = [
+        path for path, steps in local_trace["trace"].items() for step in steps if "params" in (step.get("result") or {})
+    ]
+    assert service_steps == [], f"service call step(s) in the Local who-is trace: {service_steps}"
+    assert not [path for path in local_trace["trace"] if path.startswith(CLAUDE_BRANCH)], sorted(local_trace["trace"])
+    phase("who-is on Local run", started)
+
+    # 4d. Typed "who is ...": answered by Claude through the who-is sentence trigger, not by HassGetState.
     started = time.monotonic()
     traces_before = whois_trace_ids(token)
     log(f"who-is automation {WHOIS_AUTOMATION_ID}: {len(traces_before)} stored trace(s) before the run")
@@ -951,9 +1005,12 @@ def test_vc_speech_through_claude_routing_and_answer_only(redacted_env: Redacted
     log(f"who-is trigger: platform={trigger['platform']!r} sentence={trigger['sentence']!r} slots={trigger['slots']!r}")
     assert trigger["platform"] == "conversation"
     assert trigger["sentence"] == WHOIS_TEXT
-    process_step = only_step(trace, "action/0")
+    # pipeline.py:1217: the pipeline passes its own agent's id; the choose compares it.
+    assert trigger["user_input"]["agent_id"] == claude_engine, trigger["user_input"]["agent_id"]
+    assert only_step(trace, "action/0")["result"] == {"choice": 0}, only_step(trace, "action/0").get("result")
+    process_step = only_step(trace, f"{CLAUDE_BRANCH}/0")
     params = process_step["result"]["params"]
-    log(f"who-is action/0 params: {json.dumps(params)}")
+    log(f"who-is {CLAUDE_BRANCH}/0 params: {json.dumps(params)}")
     assert (params["domain"], params["service"]) == ("conversation", "process")
     assert params["service_data"] == {"agent_id": claude_engine, "text": WHOIS_TEXT}, params["service_data"]
     answer = process_step["changed_variables"]["answer"]["response"]
@@ -962,7 +1019,8 @@ def test_vc_speech_through_claude_routing_and_answer_only(redacted_env: Redacted
     assert answer["response_type"] != "error", f"the agent answered with an error: {answer}"
     assert answer_speech.strip(), "the agent's answer is empty"
     assert answer_speech == whois_reply
-    assert only_step(trace, "action/1")["result"]["conversation_response"] == whois_reply
+    assert only_step(trace, f"{CLAUDE_BRANCH}/1")["result"]["conversation_response"] == whois_reply
+    assert not [path for path in trace["trace"] if path.startswith(DEFAULT_BRANCH)], sorted(trace["trace"])
     phase("who-is run", started)
 
     # 5. kitchen-light.wav through Claude with a call_service subscription open for the whole run.

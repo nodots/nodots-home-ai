@@ -7,21 +7,22 @@ A local Home Assistant + Wyoming Whisper + Wyoming Piper + Ollama voice stack fo
 1. `make init`, which creates `~/home-ai` and `~/home-ai/.env` with the real path. Set `PROXY_HOSTS` in that file to this host's name and address; see [HTTPS access](#https-access).
 2. `make venv`.
 3. `make up`. The first run pulls images. Image downloads can stall on some networks; `make pull` can be re-run on its own, and completed layers are kept.
-4. Onboard Home Assistant at http://localhost:8123 on this host. The root page redirects to `/onboarding.html` until onboarding is done. HTTPS through Caddy works only after steps 11 and 12.
+4. Onboard Home Assistant at http://localhost:8123 on this host. The root page redirects to `/onboarding.html` until onboarding is done. HTTPS through Caddy works only after steps 12 and 13.
 5. Create a long-lived access token (Profile, Security, Long-lived access tokens). Put it in `~/home-ai/.env` as `HA_TOKEN=`. Never commit it.
 6. Put your Anthropic API key in `~/home-ai/.env` as `ANTHROPIC_API_KEY=`, and make the file readable by you alone with `chmod 600 ~/home-ai/.env`. Never commit it.
 7. Run `.venv/bin/python scripts/ha_add_wyoming.py`, which registers Whisper (:10300) and Piper (:10200) in HA.
 8. Run `.venv/bin/python scripts/ha_add_anthropic.py`, which adds HA's Anthropic integration from the key and makes its conversation agent answer-only.
 9. Run `.venv/bin/python scripts/ha_create_pipeline.py`, which creates the `Local` Assist pipeline and leaves the preferred pipeline alone.
 10. Run `.venv/bin/python scripts/ha_create_pipeline.py --name Claude --agent anthropic --prefer-local-intents --set-preferred`, which creates the `Claude` pipeline and makes it the preferred one.
-11. Run `.venv/bin/python scripts/ha_configure_http.py`, which makes HA trust Caddy as a proxy on this host. Its first run restarts HA.
-12. `make ca`, which exports Caddy's root certificate to `~/home-ai/caddy-root.crt` and prints its fingerprint. Install it on each device as described in [HTTPS access](#https-access).
-13. Run `scripts/ollama_pull.sh`, which pulls `OLLAMA_MODEL` (qwen3:8b, about 5 GB).
-14. `make test`, then `make gate`.
+11. Run `.venv/bin/python scripts/ha_add_whois_trigger.py`, which sends "who is …" questions to Claude; see [Who-is questions](#who-is-questions).
+12. Run `.venv/bin/python scripts/ha_configure_http.py`, which makes HA trust Caddy as a proxy on this host. Its first run restarts HA.
+13. `make ca`, which exports Caddy's root certificate to `~/home-ai/caddy-root.crt` and prints its fingerprint. Install it on each device as described in [HTTPS access](#https-access).
+14. Run `scripts/ollama_pull.sh`, which pulls `OLLAMA_MODEL` (qwen3:8b, about 5 GB).
+15. `make test`, then `make gate`.
 
 All scripts are idempotent.
 
-If you want no cloud at all, skip step 6 and step 8, run step 9 as `.venv/bin/python scripts/ha_create_pipeline.py --set-preferred` so that `Local` is preferred, and skip step 10. `make test` and `make gate` still expect the key: they run `ha_add_anthropic.py` and the `Claude` invocation themselves, fail without the key, and leave `Claude` preferred when it is present.
+If you want no cloud at all, skip step 6 and step 8, run step 9 as `.venv/bin/python scripts/ha_create_pipeline.py --set-preferred` so that `Local` is preferred, and skip steps 10 and 11. `make test` and `make gate` still expect the key: they run `ha_add_anthropic.py` and the `Claude` invocation themselves, fail without the key, and leave `Claude` preferred when it is present. They also expect the who-is automation from step 11.
 
 ## Prerequisites
 
@@ -97,6 +98,16 @@ The two standard invocations are `ha_create_pipeline.py` (the `Local` pipeline) 
 
 Note: This script selects only STT/TTS entities of the `wyoming` platform. It ignores others, such as `tts.google_translate_en_com`, which onboarding may add.
 
+### `ha_add_whois_trigger.py`
+
+Creates or updates one Home Assistant automation, "Who-is questions to Claude" (id `home_ai_whois_to_claude`), through HA's automation config API. Its conversation trigger matches "who is {question}" and "who's {question}", passes the whole sentence to the Claude conversation agent with `conversation.process`, and returns the agent's answer as the reply. The agent is found as `ha_add_anthropic.py` finds it: the conversation agent of the single, loaded Anthropic entry. The script exits with an error, writing nothing, if there is no such agent. Prints one JSON object with `created` and `updated`.
+
+Idempotent: if the stored automation already matches it changes nothing; if it differs in any way it is rewritten whole. HA writes `automations.yaml` itself; the script never edits that file.
+
+Flags:
+- `--url` (optional): Home Assistant base URL, overriding `HA_URL` from `.env`
+- `--token` (optional): long-lived access token, overriding `HA_TOKEN` from `.env`. It is visible in the process list, so prefer `.env`.
+
 ### `ha_configure_http.py`
 
 Makes Home Assistant trust Caddy, the reverse proxy on its own host: sets `use_x_forwarded_for` and `trusted_proxies` `["127.0.0.1/32", "::1/128"]`. Without them HA answers 400 to every request Caddy forwards. HA 2026.9.3 keeps its HTTP settings in its own store and ignores `http:` YAML after a one-time import, so the script uses HA's WebSocket API: it stores the change as a pending config (which restarts HA), checks a forwarded request under it, then promotes it to stable. On any failure after the change is stored it rolls back to the stable config and exits non-zero. Prints one JSON object with `updated` and `restarted`.
@@ -113,13 +124,22 @@ Pulls `OLLAMA_MODEL` into the running `ollama` container, only if it is absent. 
 
 ## Claude
 
-The `Claude` pipeline is the preferred one, so it is what HA uses unless you pick another. It tries HA's own intents first, such as the time or a device command, and passes only a request that none of them matches to Claude. A device command that matches no device, such as "turn on the kitchen light" when there is no kitchen light, also reaches Claude, which can answer but cannot act. The `Local` pipeline remains fully offline, and can be selected in the Assist dialog.
+The `Claude` pipeline is the preferred one, so it is what HA uses unless you pick another. It tries HA's own intents first, such as the time or a device command, and passes only a request that none of them matches to Claude. A device command that matches no device, such as "turn on the kitchen light" when there is no kitchen light, also reaches Claude, which can answer but cannot act. The `Local` pipeline can be selected in the Assist dialog; it is offline except for "who is …" questions, described next.
+
+### Who-is questions
+
+HA's own intents treat any "who is …" question as a question about who is in a zone, so without help the `Claude` pipeline answers "who is the president of Mexico" locally with "Not any". The automation from `ha_add_whois_trigger.py` catches every question that starts "who is" or "who's" before HA's intents do and passes it to Claude. The agent stays answer-only and the pipeline still tries HA's own intents first for everything else.
+
+The trade-offs:
+
+- Presence questions such as "who is home" also go to Claude, which cannot see who is home. HA has no presence to report today (its one person's state is `unknown`), so it could not answer them either.
+- The automation applies on every pipeline, `Local` included: a "who is …" question on `Local` is also sent to Anthropic.
 
 ### What leaves the house
 
 Speech is transcribed by Whisper and spoken by Piper on this host; only text is sent. With the `Claude` pipeline:
 
-1. The text of any request HA cannot answer locally is sent to Anthropic.
+1. The text of any request HA cannot answer locally is sent to Anthropic, and so is every question that starts "who is" or "who's". The who-is questions are sent from the `Local` pipeline too.
 2. Earlier turns from the same conversation session (about 5 minutes) go with it, including ones HA answered locally, plus a system prompt that includes the current date and time.
 3. HA stores the API key in plain text in its own storage under `~/home-ai/homeassistant/.storage`.
 
@@ -233,7 +253,7 @@ Gates restart the stack. Never run `make down` or a gate while something else us
 - **V0**: the stack comes up, answers, restarts cleanly.
 - **V1**: speech in, HA answers, speech out, over the WebSocket API, with three refusal checks.
 - **V2**: the Ollama model persists across restart.
-- **VC**: speech through the preferred `Claude` pipeline: the time is answered locally, a general question is answered by Claude, and a device command reaches Claude and triggers no service call.
+- **VC**: speech through the preferred `Claude` pipeline: the time is answered locally, a general question is answered by Claude, a typed "who is …" question is answered by Claude through the who-is automation, and a device command reaches Claude and triggers no service call.
 - **VN**: Home Assistant over HTTPS through Caddy, trusting only `caddy-root.crt`: the frontend loads, the WebSocket API authenticates, text and spoken runs on `Claude` work, HA's stored HTTP config trusts only the local proxy, and Whisper, Piper and Ollama listen on 127.0.0.1 only. It needs `make ca` and `ha_configure_http.py` to have run.
 
 Running `make gate` restarts the stack five times, once per gate. The V3 walkthrough measured 54.65 s for V0, V1 and V2; VC alone took 40.22 s in its verification run; all five took 207.23 s in VN's verification run. pytest prints no output for a gate until that gate finishes, which can make the run appear stalled for about 20 s at a time. Use `make gate PYTEST_ARGS="-s"` to see each gate's phase log live.

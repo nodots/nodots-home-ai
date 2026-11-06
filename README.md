@@ -154,7 +154,7 @@ Each spoken or typed question that Claude answers costs a fraction of a cent. `m
 Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
 
 - `https://ha.local`
-- `https://192.168.10.225`
+- `https://192.168.10.103`
 
 Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
 
@@ -162,7 +162,7 @@ Caddy serves HTTP/1.1 and HTTP/2 on 443 only: no HTTP/3, no port 80 and no redir
 
 ### `PROXY_HOSTS`
 
-`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.10.225`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.10.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
 
 ### Configuration changes
 
@@ -176,7 +176,7 @@ With the admin API off there is no reload.
 
 ### The `ha.local` name
 
-The host publishes `ha.local` over mDNS. A line in `/etc/avahi/hosts` does not work: avahi rejects it with "Local name collision", because it also publishes a reverse record for the address and the host's own name (`nuc10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.10.225` (`-R` publishes no reverse record). Install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
+The host publishes `ha.local` over mDNS. A line in `/etc/avahi/hosts` does not work: avahi rejects it with "Local name collision", because it also publishes a reverse record for the address and the host's own name (`nuc10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.10.103` (`-R` publishes no reverse record). Install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
 
 ```ini
 [Unit]
@@ -185,7 +185,7 @@ After=avahi-daemon.service
 Requires=avahi-daemon.service
 
 [Service]
-ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.10.225
+ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.10.103
 Restart=on-failure
 
 [Install]
@@ -235,7 +235,7 @@ Quit Chrome fully and reopen it.
 3. Settings, General, About, Certificate Trust Settings: enable full trust for the root.
 4. For Chrome, allow the microphone: Settings, Apps, Chrome, Microphone.
 
-**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.10.225`; `.local` names are unreliable on Android.
+**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.10.103`; `.local` names are unreliable on Android.
 
 ### Proxy trust in Home Assistant
 

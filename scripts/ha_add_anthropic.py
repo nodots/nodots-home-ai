@@ -7,20 +7,31 @@ read back through the API, so rotation is done by hand in HA. Otherwise run the
 both cases wait up to 60 s for the entry to reach ``loaded`` and for its
 ``conversation`` entity to be registered.
 
-Then make the entry's single ``conversation`` subentry answer-only:
+Then make the entry's single ``conversation`` subentry answer-only, with web search:
 
-1. Read: open the subentry's reconfigure flow, take ``prompt``,
-   ``llm_hass_api`` and ``recommended`` from the form's ``suggested_value``s,
-   and delete the flow.
-2. If ``llm_hass_api`` is absent, ``recommended`` is true and ``prompt`` equals
-   ``PROMPT``, change nothing (``updated: false``).
-3. Otherwise open the flow again and submit ``{"prompt": PROMPT,
-   "recommended": true}`` with no ``llm_hass_api`` key, and require it to end
-   ``reconfigure_successful`` (``updated: true``). The subentry's data is
-   replaced whole, so the prompt is written, never appended.
+1. Read: open the subentry's reconfigure flow and take ``prompt``,
+   ``llm_hass_api`` and ``recommended`` from the ``init`` form's
+   ``suggested_value``s. Only if those already match ``INIT`` (no
+   ``llm_hass_api``), submit them back unchanged, take the ``additional``
+   form's suggested values, submit those back unchanged, and take the
+   ``model`` form's. Delete the flow wherever the read stopped: no step but
+   ``model``'s submit stores anything.
+2. If every value read equals ``TARGET`` and ``llm_hass_api`` is absent, change
+   nothing (``updated: false``).
+3. Otherwise open the flow again and submit ``INIT`` (no ``llm_hass_api`` key),
+   ``ADDITIONAL`` and ``MODEL``, requiring the ``additional`` and ``model``
+   forms in turn and the last submit to end ``reconfigure_successful``
+   (``updated: true``). Each step's form must carry every field the script
+   submits to it; otherwise the flow is cancelled before that step is
+   submitted. The prompt is written, never appended.
 4. In both cases wait up to 60 s for the entry to be ``loaded`` and the
    conversation entity's state attribute ``supported_features`` to lack
    ``CONTROL`` (bit 1).
+
+``MODEL`` is the integration's defaults (``anthropic/const.py:40-53``) with
+``web_search`` on. The entity reads ``DEFAULT | subentry.data``
+(``anthropic/entity.py:924``), so writing the defaults explicitly changes only
+web search. Web search is billed per search on top of tokens.
 
 Print one JSON object on stdout: ``entry_id``, ``title``, ``created``,
 ``state``, ``conversation_entity`` (the ``conversation.*`` entity of the
@@ -81,8 +92,23 @@ Verified against home-assistant/core tag 2026.9.3:
   ``recommended`` true the subentry's data is replaced by the submitted input
   and the flow aborts ``reconfigure_successful`` (:277-288,
   ``config_entries.py:3814-3840``), with no further step. With ``recommended``
-  false it goes on to the ``additional`` step (:289-297), which this script
-  never takes.
+  false it goes on to the ``additional`` step (:289-297).
+
+Verified against the NUC10's Home Assistant 2026.10.4,
+``homeassistant/components/anthropic/``:
+- ``config_flow.py:289-297``: with ``recommended`` false the input updates the
+  flow's options, an unsubmitted ``llm_hass_api`` is dropped from them, and the
+  flow shows ``additional``. ``:307-365``: ``additional`` takes ``chat_model``
+  and ``prompt_caching``, re-shows itself with ``errors.chat_model``
+  (``model_not_found``, ``api_error``) when the model cannot be looked up, and
+  otherwise shows ``model``. ``:367-536``: ``model`` offers ``max_tokens``,
+  ``thinking_budget`` (a model with budget thinking, as Haiku 4.5),
+  ``code_execution``, ``web_search``, ``web_search_max_uses``,
+  ``user_location``, ``web_fetch`` and ``web_fetch_max_uses``; its submit
+  stores the options as the subentry's data and aborts ``reconfigure_successful``.
+  With ``user_location`` false no location is looked up (:507-512).
+- ``entity.py:1028-1055``: ``web_search`` adds the ``web_search`` server tool
+  (``web_search_20250305`` while code execution is off) with ``max_uses``.
 - ``homeassistant/config_entries.py``: a changed subentry fires the entry's
   update listeners and sets ``modified_at``; an unchanged one does neither
   (:2717-2762, :2676-2687). ``homeassistant/components/anthropic/__init__.py``
@@ -127,6 +153,22 @@ SPOKEN_ANSWER_SUFFIX = (
     "\nAnswer in one or two short sentences suitable for speaking aloud. Do not use lists or markdown."
 )
 PROMPT = HA_DEFAULT_INSTRUCTIONS_PROMPT + SPOKEN_ANSWER_SUFFIX
+# What each step of the subentry flow is sent. ``MODEL`` is anthropic/const.py:40-53's
+# DEFAULT at HA 2026.10.4 with web_search on, pinned so the stored data does not
+# change with HA.
+INIT = {"prompt": PROMPT, "recommended": False}
+ADDITIONAL = {"chat_model": "claude-haiku-4-5", "prompt_caching": "prompt"}
+MODEL = {
+    "max_tokens": 3000,
+    "thinking_budget": 1024,
+    "code_execution": False,
+    "web_search": True,
+    "web_search_max_uses": 5,
+    "user_location": False,
+    "web_fetch": False,
+    "web_fetch_max_uses": 5,
+}
+TARGET = {**INIT, **ADDITIONAL, **MODEL}
 WAIT_SECONDS = 60.0
 POLL_SECONDS = 1.0
 # Per-request timeout while polling, so one slow call cannot stretch the 60 s wait.
@@ -275,13 +317,22 @@ def _open_reconfigure(client: HaClient, entry_id: str, subentry_id: str) -> dict
     )
 
 
-def _suggested_values(form: dict) -> dict:
-    """``{field: suggested_value}`` for the form's fields that carry one."""
+INIT_FIELDS = ("prompt", "llm_hass_api", "recommended")
+
+
+def _suggested_values(form: dict, required: tuple[str, ...] | list[str]) -> dict:
+    """``{field: suggested_value}`` for the form's fields that carry one.
+
+    ``required`` are the fields the form must have: without them the read-back
+    cannot say what the subentry holds, and the write would send a key the
+    step's schema rejects.
+    """
     fields = {field.get("name"): field for field in form.get("data_schema") or []}
-    missing = sorted({"prompt", "llm_hass_api", "recommended"} - fields.keys())
+    missing = sorted(set(required) - fields.keys())
     if missing:
-        # Without these fields the read-back cannot say what the subentry holds.
-        raise FlowFailed(f"reconfigure form has no field(s) {missing}; fields={sorted(map(str, fields))}")
+        raise FlowFailed(
+            f"{form.get('step_id')} form has no field(s) {missing}; fields={sorted(map(str, fields))}"
+        )
     return {
         name: field["description"]["suggested_value"]
         for name, field in fields.items()
@@ -289,35 +340,69 @@ def _suggested_values(form: dict) -> dict:
     }
 
 
+def _submit_step(client: HaClient, flow_id: str, data: dict, expect_step: str) -> dict:
+    """Submit ``data`` and require the form of ``expect_step`` back; raise otherwise."""
+    result = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", data)
+    if result.get("type") == "form" and result.get("step_id") == expect_step:
+        return result
+    raise FlowFailed(
+        f"reconfigure submit ended type={result.get('type')!r} step_id={result.get('step_id')!r} "
+        f"reason={result.get('reason')!r} errors={result.get('errors')!r}, expected the {expect_step} form"
+    )
+
+
+def _init_at_target(values: dict) -> bool:
+    # Any suggested llm_hass_api, even an empty list, counts as not answer-only:
+    # the form filters unknown APIs out (config_flow.py:237-243) while the entity
+    # reads the stored value (conversation.py:47-50).
+    return "llm_hass_api" not in values and all(values.get(k) == v for k, v in INIT.items())
+
+
 def read_subentry(client: HaClient, entry_id: str, subentry_id: str) -> dict:
-    """The subentry's current values as the reconfigure form suggests them; the flow is deleted."""
+    """The subentry's values as the reconfigure flow's forms suggest them; the flow is deleted.
+
+    The ``additional`` and ``model`` forms are read only when the ``init`` form
+    already matches ``INIT``: reaching them means submitting ``init`` and
+    ``additional``, which stores nothing, and each is sent back exactly the
+    values it suggested.
+    """
     form = _open_reconfigure(client, entry_id, subentry_id)
+    flow_id = form["flow_id"]
     try:
-        values = _suggested_values(form)
+        values = _suggested_values(form, INIT_FIELDS)
+        if _init_at_target(values):
+            form = _submit_step(client, flow_id, {k: values[k] for k in INIT}, "additional")
+            additional = _suggested_values(form, list(ADDITIONAL))
+            values.update(additional)
+            if all(k in additional for k in ADDITIONAL):
+                form = _submit_step(client, flow_id, {k: additional[k] for k in ADDITIONAL}, "model")
+                values.update(_suggested_values(form, list(MODEL)))
     except Exception:
-        _cancel_subentry_flow(client, form["flow_id"])
+        _cancel_subentry_flow(client, flow_id)
         raise
-    client.delete(f"{SUBENTRY_FLOW_PATH}/{form['flow_id']}")
+    client.delete(f"{SUBENTRY_FLOW_PATH}/{flow_id}")
     return values
 
 
 def at_target(values: dict) -> bool:
-    # Any suggested llm_hass_api, even an empty list, counts as not answer-only:
-    # the form filters unknown APIs out (config_flow.py:237-243) while the entity
-    # reads the stored value (conversation.py:47-50).
-    return "llm_hass_api" not in values and values.get("recommended") is True and values.get("prompt") == PROMPT
+    return "llm_hass_api" not in values and all(values.get(k) == v for k, v in TARGET.items())
 
 
 def write_subentry(client: HaClient, entry_id: str, subentry_id: str) -> None:
-    """Replace the subentry's data with ``{"prompt": PROMPT, "recommended": true}``."""
+    """Set the subentry's data through ``init``, ``additional`` and ``model`` to ``TARGET``."""
     form = _open_reconfigure(client, entry_id, subentry_id)
     flow_id = form["flow_id"]
     try:
-        # No llm_hass_api key: with recommended true the submitted input becomes
-        # the subentry's whole data (config_flow.py:274-288).
-        result = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", {"prompt": PROMPT, "recommended": True})
-    except RuntimeError:
-        # A 400 schema error or a 5xx leaves the flow in progress; cancel it.
+        _suggested_values(form, INIT_FIELDS)
+        # No llm_hass_api key: config_flow.py:290-295 drops it from the options.
+        form = _submit_step(client, flow_id, INIT, "additional")
+        _suggested_values(form, list(ADDITIONAL))
+        form = _submit_step(client, flow_id, ADDITIONAL, "model")
+        _suggested_values(form, list(MODEL))
+        result = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", MODEL)
+    except Exception:
+        # A re-shown form, a missing field, a 400 schema error or a 5xx leaves the
+        # flow in progress; cancel it.
         _cancel_subentry_flow(client, flow_id)
         raise
     kind = result.get("type")

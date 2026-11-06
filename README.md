@@ -203,7 +203,15 @@ sudo ufw allow from 192.168.10.0/24 to any port 443 proto tcp
 sudo ufw allow from 2806:104e:c:1836::/64 to any port 443 proto tcp
 ```
 
-The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. Only TCP 443 is needed.
+The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. For browsers and phones, only TCP 443 is needed.
+
+A Home Assistant Voice PE needs one more rule. Home Assistant sends the satellite its spoken replies as a URL on its auto-detected internal address, `http://192.168.10.103:8123`, and the satellite downloads the audio from there. With 8123 closed to the LAN, every pipeline run still reports `tts-end`, but the device plays nothing; its serial log shows `Failed to connect to URL: http://192.168.10.103:8123/api/esphome/ffmpeg_proxy/...`. Reserve the satellite's address on the router (192.168.10.104 here) and open 8123 to that address only:
+
+```bash
+sudo ufw allow from 192.168.10.104 to any port 8123 proto tcp
+```
+
+The rule follows the satellite's IP; if its reservation changes, replace the rule.
 
 Whisper (10300), Piper (10200) and Ollama (11434) publish their ports on 127.0.0.1 only, so they are not reachable from the LAN over IPv4 or IPv6. Docker-published ports bypass ufw, so this is what closes them, not the firewall.
 

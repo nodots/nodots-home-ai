@@ -31,7 +31,7 @@ If you want no cloud at all, skip step 6 and step 8, run step 9 as `.venv/bin/py
 - At least 25 GB free disk: about 15.7 GB of images and the 5.2 GB qwen3:8b model, plus headroom for Home Assistant data and the Whisper and Piper models.
 - A browser for Home Assistant onboarding
 - `openssl`, for `make ca`
-- For HTTPS from other devices: ufw, and `avahi-utils` to publish the `ha.local` name
+- For HTTPS from other devices: ufw on the HA host, and `avahi-utils` on a second LAN host (the NUC8) to publish the `ha.local` name
 - An Anthropic API key and internet access, for Claude and for `make test`. Neither is needed for the offline `Local` pipeline.
 - No GPU is required. The stack runs CPU-only.
 
@@ -154,7 +154,7 @@ Each spoken or typed question that Claude answers costs a fraction of a cent. `m
 Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
 
 - `https://ha.local`
-- `https://192.168.68.254`
+- `https://192.168.10.103`
 
 Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
 
@@ -162,7 +162,7 @@ Caddy serves HTTP/1.1 and HTTP/2 on 443 only: no HTTP/3, no port 80 and no redir
 
 ### `PROXY_HOSTS`
 
-`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.68.254`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.10.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
 
 ### Configuration changes
 
@@ -176,7 +176,7 @@ With the admin API off there is no reload.
 
 ### The `ha.local` name
 
-The host publishes `ha.local` over mDNS. A line in `/etc/avahi/hosts` does not work: avahi rejects it with "Local name collision", because it also publishes a reverse record for the address and the host's own name (`kens-nuc-10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.68.254` (`-R` publishes no reverse record). Install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
+A second LAN host, the NUC8 (192.168.10.112), publishes `ha.local` over mDNS on the HA host's behalf. The HA host does not publish it itself. A line in `/etc/avahi/hosts` does not work: avahi also publishes a reverse record for the address, and on the HA host that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.10.103` (`-R` publishes no reverse record). On the NUC8, install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
 
 ```ini
 [Unit]
@@ -185,25 +185,33 @@ After=avahi-daemon.service
 Requires=avahi-daemon.service
 
 [Service]
-ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.68.254
+ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.10.103
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
 ```
 
-and enable it with `sudo systemctl enable --now avahi-alias-ha`. The address is hard-coded in the unit; update it if the host's IP changes.
+and enable it with `sudo systemctl enable --now avahi-alias-ha`. The unit hard-codes the HA host's address (192.168.10.103, a DHCP reservation on the UniFi router); update it if that address changes. If the NUC8 is off, `ha.local` does not resolve; `https://192.168.10.103` still works.
 
 ### Firewall
 
 ufw admits 443 from the LAN only, over IPv4 and IPv6:
 
 ```bash
-sudo ufw allow from 192.168.68.0/24 to any port 443 proto tcp
+sudo ufw allow from 192.168.10.0/24 to any port 443 proto tcp
 sudo ufw allow from 2806:104e:c:1836::/64 to any port 443 proto tcp
 ```
 
-The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. Only TCP 443 is needed.
+The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. For browsers and phones, only TCP 443 is needed.
+
+A Home Assistant Voice PE needs one more rule. Home Assistant sends the satellite its spoken replies as a URL on its auto-detected internal address, `http://192.168.10.103:8123`, and the satellite downloads the audio from there. With 8123 closed to the LAN, every pipeline run still reports `tts-end`, but the device plays nothing; its serial log shows `Failed to connect to URL: http://192.168.10.103:8123/api/esphome/ffmpeg_proxy/...`. Reserve the satellite's address on the router (192.168.10.104 here) and open 8123 to that address only:
+
+```bash
+sudo ufw allow from 192.168.10.104 to any port 8123 proto tcp
+```
+
+The rule follows the satellite's IP; if its reservation changes, replace the rule.
 
 Whisper (10300), Piper (10200) and Ollama (11434) publish their ports on 127.0.0.1 only, so they are not reachable from the LAN over IPv4 or IPv6. Docker-published ports bypass ufw, so this is what closes them, not the firewall.
 
@@ -235,7 +243,7 @@ Quit Chrome fully and reopen it.
 3. Settings, General, About, Certificate Trust Settings: enable full trust for the root.
 4. For Chrome, allow the microphone: Settings, Apps, Chrome, Microphone.
 
-**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.68.254`; `.local` names are unreliable on Android.
+**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.10.103`; `.local` names are unreliable on Android.
 
 ### Proxy trust in Home Assistant
 

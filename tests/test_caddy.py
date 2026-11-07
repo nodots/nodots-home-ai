@@ -42,6 +42,7 @@ CONTAINER_ROOT_CERT = "/data/caddy/pki/authorities/local/root.crt"
 CADDYFILE = "/etc/caddy/Caddyfile"
 TIMEOUT = 10.0
 HA_TITLE = b"<title>Home Assistant</title>"
+MA_DIRECT_INFO = f"http://{LOOPBACK}:8095/info"
 
 
 class _Secret:
@@ -89,8 +90,10 @@ def _destination(host: str) -> str:
 class _HTTPSConnection(http.client.HTTPSConnection):
     """HTTPS to ``host`` (SNI, verification, ``Host``) over TCP to ``destination``."""
 
-    def __init__(self, host: str, destination: str, context: ssl.SSLContext):
-        super().__init__(host, HTTPS_PORT, timeout=TIMEOUT, context=context)
+    def __init__(
+        self, host: str, destination: str, context: ssl.SSLContext, port: int = HTTPS_PORT
+    ):
+        super().__init__(host, port, timeout=TIMEOUT, context=context)
         self._destination = destination
         self._tls_context = context
 
@@ -99,8 +102,10 @@ class _HTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._tls_context.wrap_socket(raw, server_hostname=self.host)
 
 
-def _https_get(host: str, path: str, context: ssl.SSLContext) -> tuple[int, bytes]:
-    connection = _HTTPSConnection(host, _destination(host), context)
+def _https_get(
+    host: str, path: str, context: ssl.SSLContext, port: int = HTTPS_PORT
+) -> tuple[int, bytes]:
+    connection = _HTTPSConnection(host, _destination(host), context, port)
     try:
         connection.request("GET", path)
         response = connection.getresponse()
@@ -125,6 +130,18 @@ def hosts(env) -> list[str]:
     print(f"PROXY_HOSTS: {found}")
     assert any(_is_ip(h) for h in found), "PROXY_HOSTS names no IP address"
     assert any(not _is_ip(h) for h in found), "PROXY_HOSTS names no host name"
+    return found
+
+
+@pytest.fixture(scope="module")
+def ma_hosts(env) -> list[tuple[str, int]]:
+    """``MA_PROXY_HOSTS`` as (host, port); every entry names its port."""
+    found = []
+    for entry in require(env, "MA_PROXY_HOSTS").split(","):
+        host, sep, port = entry.strip().rpartition(":")
+        assert sep and port.isdigit(), f"MA_PROXY_HOSTS entry {entry.strip()!r} has no port"
+        found.append((host, int(port)))
+    print(f"MA_PROXY_HOSTS: {found}")
     return found
 
 
@@ -255,3 +272,19 @@ def test_running_caddyfile_matches_compose(data_root: Path) -> None:
         f"{len(expected_lines)} lines, first differing line {first_diff}; "
         f"recreate with `docker compose up -d --force-recreate caddy`"
     )
+
+
+@pytest.mark.stack
+def test_https_serves_music_assistant(
+    ma_hosts: list[tuple[str, int]], pinned: ssl.SSLContext
+) -> None:
+    """Caddy proxies each MA_PROXY_HOSTS entry to Music Assistant: ``/info``
+    through Caddy is the same server ``/info`` on 127.0.0.1:8095 describes."""
+    direct = requests.get(MA_DIRECT_INFO, timeout=TIMEOUT)
+    assert direct.status_code == 200, f"{MA_DIRECT_INFO} returned {direct.status_code}"
+    server_id = direct.json()["server_id"]
+    for host, port in ma_hosts:
+        status, body = _https_get(host, "/info", pinned, port)
+        print(f"https://{host}:{port}/info via {_destination(host)}: {status}")
+        assert status == 200, f"https://{host}:{port}/info returned {status}"
+        assert json.loads(body)["server_id"] == server_id, f"https://{host}:{port} is not this MA"

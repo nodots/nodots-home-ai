@@ -27,6 +27,7 @@ REQUIRED_KEYS = (
     "WHISPER_MODEL",
     "PIPER_VOICE",
     "PROXY_HOSTS",
+    "MA_PROXY_HOSTS",
 )
 
 # Compose resolves these from the shell as well; cleared for the same reason.
@@ -38,11 +39,19 @@ SERVICES = {
     "piper": "wyoming-piper",
     "ollama": "ollama",
     "caddy": "caddy",
+    "music-assistant": "music-assistant",
 }
 
 # Host paths the doc mounts verbatim; the only bind sources allowed outside
 # the data root.
 DOC_HOST_BINDS = {"/etc/localtime", "/run/dbus"}
+
+# Bind sources under the data root that are not named after a service.
+# `music` is the library Music Assistant reads; it is filled by rclone from
+# the Google Drive backup, not by any container.
+SHARED_DATA_DIRS = {"music"}
+
+MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.9"
 
 
 def write_env(directory: Path, data_root: Path, drop: str | None = None) -> Path:
@@ -169,7 +178,7 @@ def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
                     f"{service_name}: bind {source} is outside HOME_AI_DATA "
                     f"and is not a doc host path"
                 )
-    expected = {str(data_root / name) for name in SERVICES}
+    expected = {str(data_root / name) for name in set(SERVICES) | SHARED_DATA_DIRS}
     assert seen_under_root == expected
 
 
@@ -239,6 +248,7 @@ def test_caddyfile_inline(config: dict) -> None:
         "protocols h1 h2",
         "tls internal",
         "reverse_proxy 127.0.0.1:8123",
+        "reverse_proxy 127.0.0.1:8095",
     ):
         assert directive in lines, f"Caddyfile lacks the line {directive!r}"
 
@@ -248,3 +258,45 @@ def test_caddyfile_site_is_proxy_hosts(config: dict) -> None:
     expected = example_values()["PROXY_HOSTS"]
     lines = [line.strip() for line in caddyfile(config).splitlines()]
     assert f"{expected} {{" in lines, "Caddyfile has no site block for PROXY_HOSTS"
+
+
+def test_music_assistant_service(config: dict, data_root: Path) -> None:
+    """Music Assistant per music-assistant.io/installation: host network (player
+    discovery and streaming need it), state in /data, the library read-only."""
+    service = config["services"]["music-assistant"]
+    assert service["image"] == MUSIC_ASSISTANT_IMAGE
+    assert service["network_mode"] == "host"
+    assert service["restart"] == "unless-stopped"
+    assert "ports" not in service, "host networking publishes no ports"
+    assert "privileged" not in service and "cap_add" not in service, (
+        "the library is a local bind mount; MA mounts no share itself"
+    )
+    binds = {
+        (v["source"], v["target"], bool(v.get("read_only")))
+        for v in service["volumes"]
+        if v["type"] == "bind"
+    }
+    assert binds == {
+        (str(data_root / "music-assistant"), "/data", False),
+        (str(data_root / "music"), "/media/music", True),
+    }
+
+
+def test_caddyfile_site_is_ma_proxy_hosts(config: dict) -> None:
+    """Music Assistant's site address is MA_PROXY_HOSTS verbatim, and that block
+    proxies to MA on 8095, not to Home Assistant."""
+    expected = example_values()["MA_PROXY_HOSTS"]
+    lines = [line.strip() for line in caddyfile(config).splitlines()]
+    opener = f"{expected} {{"
+    assert opener in lines, "Caddyfile has no site block for MA_PROXY_HOSTS"
+    block = lines[lines.index(opener) + 1 : lines.index("}", lines.index(opener))]
+    assert block == ["tls internal", "reverse_proxy 127.0.0.1:8095"], block
+
+
+def test_ma_proxy_hosts_example_uses_port_8443() -> None:
+    """Every MA_PROXY_HOSTS entry is a PROXY_HOSTS entry on 8443, so it reuses
+    the names (and the ha.local mDNS alias) HA is already served on."""
+    values = example_values()
+    ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
+    ma_hosts = [h.strip() for h in values["MA_PROXY_HOSTS"].split(",")]
+    assert ma_hosts == [f"{h}:8443" for h in ha_hosts], ma_hosts

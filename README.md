@@ -71,10 +71,11 @@ Note: This script reads host and port from HA's storage file under `HOME_AI_DATA
 Adds Home Assistant's built-in Anthropic integration from `ANTHROPIC_API_KEY` in `.env`, then configures the integration's conversation agent:
 
 - answer-only: it has no access to Home Assistant's controls, so it cannot operate devices;
-- Claude Haiku 4.5, the integration's recommended model;
+- Claude Haiku 4.5, the integration's default model;
+- web search on, so questions about current events are answered from the web rather than only from the model's training data (at most 5 searches per question; everything else at the integration's defaults);
 - a prompt asking for one or two short sentences suited to speaking aloud, with no lists or markdown.
 
-Idempotent: if an `anthropic` config entry already exists it is reused, and the conversation agent is rewritten only if it differs from the settings above. The key is read only from `.env` or the environment; there is no flag for it.
+Web search is an advanced option, so the agent's "Recommended settings" is turned off; the other advanced options are written at the integration's defaults, which the agent already used. Idempotent: if an `anthropic` config entry already exists it is reused, and the conversation agent is rewritten only if it differs from the settings above. The key is read only from `.env` or the environment; there is no flag for it.
 
 Flags:
 - `--url` (optional): Home Assistant base URL, overriding `HA_URL` from `.env`
@@ -147,7 +148,7 @@ Speech is transcribed by Whisper and spoken by Piper on this host; only text is 
 
 ### Cost
 
-Each spoken or typed question that Claude answers costs a fraction of a cent. `make test` needs internet access and calls Claude Haiku 4.5 a few times, a few cents per run.
+Each spoken or typed question that Claude answers costs a fraction of a cent in tokens. A question that Claude answers with web search also costs $10 per 1,000 searches, plus the search results as input tokens; Claude decides when to search, typically for current events. `make test` needs internet access and calls Claude Haiku 4.5 a few times, one of them with a web search, a few cents per run.
 
 ## HTTPS access
 

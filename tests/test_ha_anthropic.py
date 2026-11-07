@@ -28,7 +28,7 @@ fixture directly: pytest prints a failing frame's arguments and, with
 ``--showlocals``, its locals. ``_real_key_leaked`` loads the key inside its own
 frame and returns only a boolean.
 
-Verified against home-assistant/core tag 2026.9.3: see the script's docstring.
+Verified against home-assistant/core tag 2026.9.3 and the NUC10's 2026.10.4: see the script's docstring.
 """
 
 import asyncio
@@ -56,9 +56,10 @@ TESTS_DIR = Path(__file__).resolve().parent
 REPO_ROOT = TESTS_DIR.parent
 SCRIPT = REPO_ROOT / "scripts" / "ha_add_anthropic.py"
 # The script's worst case: flow start and submit (30 s each), its two 60 s waits
-# with one poll's 10 s client timeout each, and six 30 s subentry calls
-# (list, read open and delete, state, write open and submit).
-SCRIPT_TIMEOUT_SECONDS = 420
+# with one poll's 10 s client timeout each, and ten 30 s subentry calls
+# (list; read open, init, additional and delete; state; write open, init,
+# additional and model).
+SCRIPT_TIMEOUT_SECONDS = 540
 DOMAIN = "anthropic"
 ENTRY_PATH = "/api/config/config_entries/entry"
 FLOW_PATH = "/api/config/config_entries/flow"
@@ -94,7 +95,30 @@ SPOKEN_SUFFIX = "\nAnswer in one or two short sentences suitable for speaking al
 EXPECTED_PROMPT = HA_DEFAULT_PROMPT + SPOKEN_SUFFIX
 # anthropic/config_flow.py:80-84: what a new entry's conversation subentry holds.
 HA_DEFAULT_CONVERSATION = {"recommended": True, "llm_hass_api": ["assist"], "prompt": HA_DEFAULT_PROMPT}
-TARGET = {"prompt": EXPECTED_PROMPT, "recommended": True}
+# The subentry the script wrote before web search: on the NUC10 on 2026-11-06 it
+# held exactly this, and Claude answered "who's the president of the United
+# States?" with "I don't have information about current events after my training data".
+PREVIOUS_TARGET = {"prompt": EXPECTED_PROMPT, "recommended": True}
+# Web search is offered only off the recommended path: init (recommended false)
+# -> additional -> model (anthropic/config_flow.py:222-536 at HA 2026.10.4).
+# Every value but web_search is the integration's DEFAULT (anthropic/const.py:40-53),
+# which the entity already applies to absent keys (entity.py:924), so only web search changes.
+INIT_SUBMIT = {"prompt": EXPECTED_PROMPT, "recommended": False}
+ADDITIONAL_SUBMIT = {"chat_model": "claude-haiku-4-5", "prompt_caching": "prompt"}
+MODEL_SUBMIT = {
+    "max_tokens": 3000,
+    "thinking_budget": 1024,
+    "code_execution": False,
+    "web_search": True,
+    "web_search_max_uses": 5,
+    "user_location": False,
+    "web_fetch": False,
+    "web_fetch_max_uses": 5,
+}
+TARGET = {**INIT_SUBMIT, **ADDITIONAL_SUBMIT, **MODEL_SUBMIT}
+# anthropic/const.py:40-53: the defaults HA's schema fills in for absent fields.
+HA_ADDITIONAL_DEFAULTS = {"chat_model": "claude-haiku-4-5", "prompt_caching": "prompt"}
+HA_MODEL_DEFAULTS = {**MODEL_SUBMIT, "web_search": False}
 
 
 def _leaks(text: str, key: str) -> bool:
@@ -173,9 +197,14 @@ class StubHa:
     Once an entry exists, its conversation subentry holds ``subentry_data``
     (HA's default, device control on, unless given) and ``sub_mode`` is one of:
 
-    - ``normal``: the reconfigure flow behaves as HA 2026.9.3's does;
+    - ``normal``: the reconfigure flow behaves as HA 2026.10.4's does: with
+      ``recommended`` false, ``init`` goes on to ``additional`` and then
+      ``model``, whose submit stores the options;
     - ``not_loaded``: opening the flow aborts ``entry_not_loaded``;
     - ``submit_form``: a submit re-shows the form with an error, leaving the flow open;
+    - ``model_not_found``: the ``additional`` submit re-shows its form with
+      ``errors.chat_model = "model_not_found"``;
+    - ``no_web_search``: the ``model`` form has no ``web_search`` field;
     - ``features_stuck``: the state keeps ``CONTROL`` whatever is written;
     - ``open_500_echo``: opening the flow returns 500 with a body echoing ``FAKE_KEY``;
     - ``two_subentries``: the entry lists two conversation subentries.
@@ -187,6 +216,8 @@ class StubHa:
         self.subentry_data = dict(HA_DEFAULT_CONVERSATION if subentry_data is None else subentry_data)
         self.writes: list[dict[str, Any]] = []
         self.open_flows: set[str] = set()
+        # flow id -> (step id, the flow's options), as config_flow.py keeps self.options.
+        self.flow_steps: dict[str, tuple[str, dict[str, Any]]] = {}
         self._flow_count = 0
         # After a write the state keeps its old supported_features for this many reads.
         self._stale_reads = 0
@@ -347,7 +378,66 @@ class StubHa:
         self._flow_count += 1
         flow_id = f"{SUB_FLOW_ID}{self._flow_count}"
         self.open_flows.add(flow_id)
+        # config_flow.py:215-220: reconfigure copies the subentry's data into the options.
+        self.flow_steps[flow_id] = ("init", dict(self.subentry_data))
         return 200, self._subentry_form(flow_id, errors=None)
+
+    @staticmethod
+    def _field(name: str, default: Any, kind: str, options: dict[str, Any]) -> dict[str, Any]:
+        field: dict[str, Any] = {"name": name, "required": False, "optional": True, "default": default}
+        if kind == "boolean":
+            field["type"] = "boolean"
+        elif kind == "integer":
+            field["type"] = "integer"
+        else:
+            field["selector"] = {"select": {"options": [default]}}
+        # data_entry_flow.py add_suggested_values_to_schema: a suggested_value per key in the options.
+        if name in options:
+            field["description"] = {"suggested_value": options[name]}
+        return field
+
+    def _step_form(self, flow_id: str, step: str, options: dict[str, Any], errors: dict[str, str] | None) -> dict:
+        if step == "additional":
+            schema = [
+                self._field(name, default, "select", options) for name, default in HA_ADDITIONAL_DEFAULTS.items()
+            ]
+        else:
+            schema = [
+                self._field(name, default, "boolean" if isinstance(default, bool) else "integer", options)
+                for name, default in HA_MODEL_DEFAULTS.items()
+                if not (self.sub_mode == "no_web_search" and name.startswith("web_search"))
+            ]
+        return {
+            "type": "form",
+            "flow_id": flow_id,
+            "handler": [ENTRY_ID, "conversation"],
+            "data_schema": schema,
+            "errors": errors or {},
+            "description_placeholders": None,
+            "last_step": step == "model" or None,
+            "preview": None,
+            "step_id": step,
+        }
+
+    def _store(self, flow_id: str, data: dict[str, Any]) -> tuple[int, Any]:
+        """``async_update_and_abort``: the subentry's data becomes ``data``; a change reloads the entry."""
+        self.open_flows.discard(flow_id)
+        self.flow_steps.pop(flow_id, None)
+        if data != self.subentry_data:
+            # config_entries.py:2752-2761 then anthropic/__init__.py:62-66: a changed
+            # subentry fires the update listener, which reloads the entry.
+            self._stale_features = self._features_now()
+            self._stale_reads = 2
+            self.subentry_data = data
+            self._pending_states = ["setup_in_progress", "loaded"]
+        self.writes.append(data)
+        return 200, {
+            "type": "abort",
+            "flow_id": flow_id,
+            "handler": [ENTRY_ID, "conversation"],
+            "reason": "reconfigure_successful",
+            "description_placeholders": None,
+        }
 
     def _subentry_form(self, flow_id: str, errors: dict[str, str] | None) -> dict[str, Any]:
         """The reconfigure form as ``anthropic/config_flow.py:255-305`` serializes it."""
@@ -382,30 +472,44 @@ class StubHa:
         }
 
     def _submit_subentry_flow(self, flow_id: str, body: Any) -> tuple[int, Any]:
-        if self.sub_mode == "submit_form":
-            return 200, self._subentry_form(flow_id, errors={"base": "unknown"})
-        data = dict(body)
-        # anthropic/config_flow.py:274-275
-        if data.get("llm_hass_api") is None:
-            data.pop("llm_hass_api", None)
-        if not data.get("recommended"):
-            # config_flow.py:289-297: not recommended goes on to the "additional" step.
-            return 200, {"type": "form", "flow_id": flow_id, "step_id": "additional", "data_schema": [], "errors": {}}
-        self.open_flows.discard(flow_id)
-        if data != self.subentry_data:
-            # config_entries.py:2752-2761 then anthropic/__init__.py:62-66: a changed
-            # subentry fires the update listener, which reloads the entry.
-            self._stale_features = self._features_now()
-            self._stale_reads = 2
-            self.subentry_data = data
-            self._pending_states = ["setup_in_progress", "loaded"]
-        self.writes.append(data)
-        return 200, {
-            "type": "abort",
-            "flow_id": flow_id,
-            "handler": [ENTRY_ID, "conversation"],
-            "reason": "reconfigure_successful",
-            "description_placeholders": None,
+        step, options = self.flow_steps[flow_id]
+        if step == "init":
+            if self.sub_mode == "submit_form":
+                return 200, self._subentry_form(flow_id, errors={"base": "unknown"})
+            data = dict(body)
+            # anthropic/config_flow.py:274-275
+            if data.get("llm_hass_api") is None:
+                data.pop("llm_hass_api", None)
+            if data.get("recommended"):
+                # config_flow.py:277-288: the submitted input becomes the whole data.
+                return self._store(flow_id, data)
+            # config_flow.py:289-297: options take the input, an unsubmitted llm_hass_api
+            # is dropped, and the flow goes on to the "additional" step.
+            options.update(data)
+            if "llm_hass_api" not in data:
+                options.pop("llm_hass_api", None)
+            self.flow_steps[flow_id] = ("additional", options)
+            return 200, self._step_form(flow_id, "additional", options, errors=None)
+        allowed = HA_ADDITIONAL_DEFAULTS if step == "additional" else self._model_fields()
+        extra = sorted(set(body) - set(allowed))
+        if extra:
+            # voluptuous rejects keys the step's schema does not have.
+            return 400, {"message": f"Schema validation failed: extra keys not allowed {extra}"}
+        if step == "additional":
+            if self.sub_mode == "model_not_found":
+                return 200, self._step_form(flow_id, "additional", options, errors={"chat_model": "model_not_found"})
+            # The schema fills each absent optional field with its default (config_flow.py:314-331).
+            options.update({**HA_ADDITIONAL_DEFAULTS, **body})
+            self.flow_steps[flow_id] = ("model", options)
+            return 200, self._step_form(flow_id, "model", options, errors=None)
+        options.update({**self._model_fields(), **body})
+        return self._store(flow_id, options)
+
+    def _model_fields(self) -> dict[str, Any]:
+        return {
+            name: default
+            for name, default in HA_MODEL_DEFAULTS.items()
+            if not (self.sub_mode == "no_web_search" and name.startswith("web_search"))
         }
 
     def subentries(self) -> list[dict[str, Any]]:
@@ -714,8 +818,16 @@ def test_stub_existing_entry_at_target_starts_no_flow_and_writes_nothing(stub_en
     assert _leaks(proc.stdout + proc.stderr, FAKE_KEY) is False
     assert proc.returncode == 0
     assert [p for m, p, _ in stub.requests if p.startswith(FLOW_PATH)] == []
-    # The read: one reconfigure flow opened and deleted, nothing submitted.
-    assert stub.subentry_calls() == [("POST", SUBENTRY_FLOW_PATH), ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>")]
+    # The read: one reconfigure flow walked to its model form (init and additional
+    # submitted with the values they suggest, which stores nothing) and deleted there.
+    assert stub.subentry_calls() == [
+        ("POST", SUBENTRY_FLOW_PATH),
+        ("POST", f"{SUBENTRY_FLOW_PATH}/<id>"),
+        ("POST", f"{SUBENTRY_FLOW_PATH}/<id>"),
+        ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>"),
+    ]
+    submitted = [body for m, p, body in stub.requests if m == "POST" and p.startswith(SUBENTRY_FLOW_PATH + "/")]
+    assert submitted == [INIT_SUBMIT, ADDITIONAL_SUBMIT]
     assert [(m, p) for m, p, _ in stub.requests if m != "GET" and not p.startswith(SUBENTRY_FLOW_PATH)] == []
     assert stub.writes == []
     _assert_nothing_removed(stub)
@@ -738,16 +850,19 @@ def test_stub_default_subentry_is_rewritten_answer_only(stub_env):
 
     assert _leaks(proc.stdout + proc.stderr, FAKE_KEY) is False
     assert proc.returncode == 0
-    # Read (open, delete), then write (open, submit): the submit ends the flow.
+    # Read (open, delete: recommended is on, so the init form already differs), then
+    # write (open, then init, additional and model submitted): the model submit ends the flow.
     assert stub.subentry_calls() == [
         ("POST", SUBENTRY_FLOW_PATH),
         ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>"),
         ("POST", SUBENTRY_FLOW_PATH),
         ("POST", f"{SUBENTRY_FLOW_PATH}/<id>"),
+        ("POST", f"{SUBENTRY_FLOW_PATH}/<id>"),
+        ("POST", f"{SUBENTRY_FLOW_PATH}/<id>"),
     ]
     submitted = [body for m, p, body in stub.requests if m == "POST" and p.startswith(SUBENTRY_FLOW_PATH + "/")]
-    # No llm_hass_api key at all: config_flow.py:274-275 then replaces the data whole.
-    assert submitted == [TARGET]
+    # No llm_hass_api key at all: config_flow.py:290-295 then drops device control.
+    assert submitted == [INIT_SUBMIT, ADDITIONAL_SUBMIT, MODEL_SUBMIT]
     assert stub.subentry_data == TARGET
     # The script waited past the old state and the unload placeholder to the re-added entity.
     assert stub.reloaded_reads >= 1
@@ -765,6 +880,12 @@ def test_stub_default_subentry_is_rewritten_answer_only(stub_env):
         pytest.param({"recommended": False, "prompt": EXPECTED_PROMPT}, id="not-recommended"),
         pytest.param({"recommended": True, "prompt": EXPECTED_PROMPT, "llm_hass_api": []}, id="empty-api-list"),
         pytest.param({"recommended": True, "prompt": EXPECTED_PROMPT, "llm_hass_api": ["assist"]}, id="control-on"),
+        pytest.param(PREVIOUS_TARGET, id="answer-only-without-web-search"),
+        pytest.param({**TARGET, "web_search": False}, id="web-search-off"),
+        pytest.param({**TARGET, "chat_model": "claude-sonnet-4-6"}, id="other-model"),
+        pytest.param({**TARGET, "web_fetch": True}, id="web-fetch-on"),
+        pytest.param({**TARGET, "llm_hass_api": ["assist"]}, id="target-with-control"),
+        pytest.param({k: v for k, v in TARGET.items() if k != "web_search_max_uses"}, id="max-uses-absent"),
     ],
 )
 def test_stub_prompt_is_written_whole_not_appended(stub_env, current):
@@ -805,6 +926,38 @@ def test_stub_rejected_submit_cancels_flow(stub_env):
     assert proc.returncode != 0
     assert proc.stdout == ""
     assert "unknown" in proc.stderr
+    assert stub.subentry_calls()[-1] == ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>")
+    assert stub.writes == []
+    _assert_nothing_removed(stub)
+
+
+def test_stub_model_not_found_cancels_flow_without_writing(stub_env):
+    with StubHa("existing", sub_mode="model_not_found") as stub:
+        proc = _run_script("--url", stub.url, "--token", STUB_TOKEN, env=stub_env)
+    print(f"stub requests: {[(m, p) for m, p, _ in stub.requests]}")
+
+    assert _leaks(proc.stdout + proc.stderr, FAKE_KEY) is False
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "model_not_found" in proc.stderr
+    # The re-shown additional form leaves the flow open; the script cancels it.
+    assert stub.subentry_calls()[-1] == ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>")
+    assert stub.writes == []
+    _assert_nothing_removed(stub)
+
+
+def test_stub_model_form_without_web_search_fails_without_submitting_it(stub_env):
+    with StubHa("existing", sub_mode="no_web_search") as stub:
+        proc = _run_script("--url", stub.url, "--token", STUB_TOKEN, env=stub_env)
+    print(f"stub requests: {[(m, p) for m, p, _ in stub.requests]}")
+
+    assert _leaks(proc.stdout + proc.stderr, FAKE_KEY) is False
+    assert proc.returncode != 0
+    assert proc.stdout == ""
+    assert "web_search" in proc.stderr
+    submitted = [body for m, p, body in stub.requests if m == "POST" and p.startswith(SUBENTRY_FLOW_PATH + "/")]
+    # Init and additional only: the model step is never submitted with fields it lacks.
+    assert submitted == [INIT_SUBMIT, ADDITIONAL_SUBMIT]
     assert stub.subentry_calls()[-1] == ("DELETE", f"{SUBENTRY_FLOW_PATH}/<id>")
     assert stub.writes == []
     _assert_nothing_removed(stub)
@@ -1069,8 +1222,54 @@ def test_conversation_agent_is_answer_only(ha):
         f"prompt length={len(prompt)} last sentence={prompt.rsplit('. ', 1)[-1]!r}"
     )
     assert "llm_hass_api" not in values
-    assert values["recommended"] is True
+    assert values["recommended"] is False
     assert values["prompt"] == EXPECTED_PROMPT
+
+
+def _read_back_advanced(client: HaClient, entry_id: str, subentry_id: str) -> dict:
+    """The additional and model forms' suggested values, reached by submitting init and
+    additional with what they suggest; the flow is deleted at the model form, so nothing is stored.
+
+    Written here, not imported from the script, so the script is not its own oracle.
+    """
+    form = client.post(SUBENTRY_FLOW_PATH, {"handler": [entry_id, "conversation"], "subentry_id": subentry_id})
+    flow_id = form.get("flow_id")
+    values: dict[str, Any] = {}
+
+    def suggested(step_form: dict) -> dict:
+        return {
+            f["name"]: f["description"]["suggested_value"]
+            for f in step_form["data_schema"]
+            if "suggested_value" in (f.get("description") or {})
+        }
+
+    try:
+        assert form["type"] == "form" and form["step_id"] == "init", (form.get("type"), form.get("step_id"))
+        init = suggested(form)
+        form = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", {"prompt": init["prompt"], "recommended": False})
+        assert form["type"] == "form" and form["step_id"] == "additional", (form.get("type"), form.get("step_id"))
+        additional = suggested(form)
+        values.update(additional)
+        form = client.post(f"{SUBENTRY_FLOW_PATH}/{flow_id}", additional)
+        assert form["type"] == "form" and form["step_id"] == "model", (form.get("type"), form.get("errors"))
+        values.update(suggested(form))
+        return values
+    finally:
+        if flow_id and form.get("type") == "form":
+            client.delete(f"{SUBENTRY_FLOW_PATH}/{flow_id}")
+
+
+@pytest.mark.stack
+def test_conversation_agent_has_web_search(ha):
+    entry_id = _only_entry_id(ha)
+    subentry_id = _conversation_subentry_id(ha, entry_id)
+    before = _snapshot(_anthropic_entries(ha))
+
+    values = _read_back_advanced(ha, entry_id, subentry_id)
+    print(f"read-back advanced values={values}")
+    assert values == {**ADDITIONAL_SUBMIT, **MODEL_SUBMIT}
+    # The walk stored nothing: no subentry update, so modified_at is unchanged.
+    assert _snapshot(_anthropic_entries(ha)) == before
 
 
 @pytest.mark.stack
@@ -1120,6 +1319,22 @@ def test_agent_answers_briefly_for_speech(ha):
     assert "\n" not in speech
     assert re.match(r"\s*([-*•]|\d+[.)])\s", speech) is None
     assert "**" not in speech
+
+
+@pytest.mark.stack
+def test_agent_answers_current_events_from_the_web(ha):
+    """One Haiku call with web search: the question it declined before web search.
+
+    The expected name holds for the presidential term from 2025-01-20 to
+    2029-01-20; after that this assertion needs the then-current president.
+    """
+    entity = _conversation_registry_item(ha, _only_entry_id(ha))["entity_id"]
+    question = "Who's the president of the United States?"
+    reply = ha.post(PROCESS_PATH, {"text": question, "language": "en", "agent_id": entity})
+    speech = reply["response"]["speech"]["plain"]["speech"]
+    print(f"response_type={reply['response'].get('response_type')!r} speech={speech!r}")
+    assert "Trump" in speech
+    assert "\n" not in speech
 
 
 @pytest.mark.stack

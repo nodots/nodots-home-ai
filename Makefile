@@ -13,7 +13,7 @@ CA_ROOT := $(HOME_AI_DATA)/caddy-root.crt
 .PHONY: init venv up down ps logs pull ca test gate lint
 
 init:
-	mkdir -p $(HOME_AI_DATA)/{homeassistant,whisper,piper,ollama,caddy,music-assistant,music}
+	mkdir -p $(HOME_AI_DATA)/{homeassistant,whisper,piper,ollama,caddy,music-assistant,music,esphome}
 	@if [ -f $(ENV_FILE) ]; then \
 	  echo "init: $(ENV_FILE) exists, leaving it untouched"; \
 	else \

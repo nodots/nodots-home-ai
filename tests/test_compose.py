@@ -40,6 +40,7 @@ SERVICES = {
     "ollama": "ollama",
     "caddy": "caddy",
     "music-assistant": "music-assistant",
+    "esphome": "esphome",
 }
 
 # Host paths the doc mounts verbatim; the only bind sources allowed outside
@@ -52,6 +53,7 @@ DOC_HOST_BINDS = {"/etc/localtime", "/run/dbus"}
 SHARED_DATA_DIRS = {"music"}
 
 MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.9"
+ESPHOME_IMAGE = "ghcr.io/esphome/esphome:2026.10.2"
 
 
 def write_env(directory: Path, data_root: Path, drop: str | None = None) -> Path:
@@ -300,3 +302,16 @@ def test_ma_proxy_hosts_example_uses_port_8443() -> None:
     ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
     ma_hosts = [h.strip() for h in values["MA_PROXY_HOSTS"].split(",")]
     assert ma_hosts == [f"{h}:8443" for h in ha_hosts], ma_hosts
+
+
+def test_esphome_service(config: dict, data_root: Path) -> None:
+    """ESPHome Device Builder per esphome.io/guides/installing_esphome: host
+    network (mDNS discovery and OTA uploads to devices), configs in /config."""
+    service = config["services"]["esphome"]
+    assert service["image"] == ESPHOME_IMAGE
+    assert service["network_mode"] == "host"
+    assert service["restart"] == "unless-stopped"
+    assert "ports" not in service, "host networking publishes no ports"
+    assert "privileged" not in service, "OTA over the network needs no device access"
+    binds = {(v["source"], v["target"]) for v in service["volumes"] if v["type"] == "bind"}
+    assert binds == {(str(data_root / "esphome"), "/config")}

@@ -159,7 +159,7 @@ Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any d
 
 Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
 
-Caddy serves HTTP/1.1 and HTTP/2 on 443 only: no HTTP/3, no port 80 and no redirect from HTTP. Its admin API is off. Access from outside the home is out of scope.
+Caddy serves HTTP/1.1 and HTTP/2 on 443, with no HTTP/3. On port 80 it answers only with a permanent redirect (308) to the same URL over HTTPS, so typing `ha.local` or `http://ha.local` in a browser lands on `https://ha.local`. Its admin API is off. Access from outside the home is out of scope.
 
 ### `PROXY_HOSTS`
 
@@ -197,14 +197,15 @@ and enable it with `sudo systemctl enable --now avahi-alias-ha`. The unit hard-c
 
 ### Firewall
 
-ufw admits 443 from the LAN only, over IPv4 and IPv6:
+ufw admits 443, and 80 for the redirect, from the LAN only:
 
 ```bash
 sudo ufw allow from 192.168.10.0/24 to any port 443 proto tcp
+sudo ufw allow from 192.168.10.0/24 to any port 80 proto tcp
 sudo ufw allow from 2806:104e:c:1836::/64 to any port 443 proto tcp
 ```
 
-The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. For browsers and phones, only TCP 443 is needed.
+The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. For browsers and phones, TCP 443 is what carries Home Assistant; TCP 80 only redirects to it.
 
 A Home Assistant Voice PE needs one more rule. Home Assistant sends the satellite its spoken replies as a URL on its auto-detected internal address, `http://192.168.10.103:8123`, and the satellite downloads the audio from there. With 8123 closed to the LAN, every pipeline run still reports `tts-end`, but the device plays nothing; its serial log shows `Failed to connect to URL: http://192.168.10.103:8123/api/esphome/ffmpeg_proxy/...`. Reserve the satellite's address on the router (192.168.10.104 here) and open 8123 to that address only:
 

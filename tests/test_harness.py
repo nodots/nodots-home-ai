@@ -17,7 +17,7 @@ MAKEFILE = REPO / "Makefile"
 PYTEST_INI = REPO / "pytest.ini"
 CONFTEST = REPO / "tests" / "conftest.py"
 
-DATA_DIRS = ("homeassistant", "whisper", "piper", "ollama", "caddy", "music-assistant", "music")
+DATA_DIRS = ("homeassistant", "whisper", "piper", "ollama", "caddy", "music-assistant", "music", "esphome")
 
 
 def _environ_without(*keys: str) -> dict[str, str]:

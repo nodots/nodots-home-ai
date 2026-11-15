@@ -89,6 +89,18 @@ services:
       - ${HOME_AI_DATA:?}/music-assistant:/data
       - ${HOME_AI_DATA:?}/music:/media/music:ro
 
+  # ESPHome Device Builder (esphome.io/guides/installing_esphome): host network
+  # so it finds devices over mDNS and uploads firmware over Wi-Fi. Device
+  # configs and secrets.yaml live in ${HOME_AI_DATA}/esphome. The dashboard on
+  # 6052 has no login; ufw does not admit it from the LAN.
+  esphome:
+    container_name: esphome
+    image: ghcr.io/esphome/esphome:2026.10.2
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ${HOME_AI_DATA:?}/esphome:/config
+
 # Compose interpolates `${...}` in this content; a literal `$` is written `$$`.
 configs:
   caddyfile:

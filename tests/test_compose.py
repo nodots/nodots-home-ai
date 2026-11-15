@@ -239,12 +239,16 @@ def test_caddy_service(config: dict, data_root: Path) -> None:
     assert binds == {(str(data_root / "caddy"), "/data")}
 
 
+def test_caddyfile_keeps_http_redirects(config: dict) -> None:
+    """Caddy's automatic HTTP-to-HTTPS redirects stay on, so a bare ``ha.local`` reaches HTTPS."""
+    assert "disable_redirects" not in caddyfile(config), "the Caddyfile turns off HTTP redirects"
+
+
 def test_caddyfile_inline(config: dict) -> None:
     lines = [line.strip() for line in caddyfile(config).splitlines()]
     for directive in (
         "admin off",
         "skip_install_trust",
-        "auto_https disable_redirects",
         "protocols h1 h2",
         "tls internal",
         "reverse_proxy 127.0.0.1:8123",

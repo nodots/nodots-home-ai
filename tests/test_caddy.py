@@ -36,6 +36,8 @@ from websockets.exceptions import WebSocketException
 REPO_ROOT = Path(__file__).resolve().parents[1]
 LOOPBACK = "127.0.0.1"
 HTTPS_PORT = 443
+HTTP_PORT = 80
+REDIRECT_PATH = "/lovelace/0?kiosk=1"
 HA_DIRECT = f"http://{LOOPBACK}:8123/"
 ROOT_CERT_NAME = "caddy-root.crt"
 CONTAINER_ROOT_CERT = "/data/caddy/pki/authorities/local/root.crt"
@@ -229,16 +231,41 @@ def test_wss_reaches_auth_ok(hosts: list[str], pinned: ssl.SSLContext, token: _S
 
 
 @pytest.mark.stack
-def test_listens_on_tcp_443_only() -> None:
+def test_listens_on_tcp_443_and_80() -> None:
     tcp443 = _listening(["ss", "-ltnH"], 443)
-    tcp80 = _listening(["ss", "-ltnH"], 80)
+    tcp80 = _listening(["ss", "-ltnH"], HTTP_PORT)
     tcp2019 = _listening(["ss", "-ltnH"], 2019)
     udp443 = _listening(["ss", "-lunH"], 443)
     print(f"tcp/443 {tcp443} tcp/80 {tcp80} tcp/2019 {tcp2019} udp/443 {udp443}")
     assert tcp443, "nothing listens on TCP 443"
-    assert tcp80 == [], "TCP 80 is listening (HTTP redirects)"
+    assert tcp80, "nothing listens on TCP 80 (HTTP-to-HTTPS redirects)"
     assert tcp2019 == [], "TCP 2019 is listening (admin API)"
     assert udp443 == [], "UDP 443 is listening (HTTP/3)"
+
+
+def _http_get_no_redirect(host: str, path: str) -> tuple[int, str | None]:
+    """Plain HTTP GET to port 80 of ``host`` (``Host`` header set), redirects not followed."""
+    connection = http.client.HTTPConnection(host, HTTP_PORT, timeout=TIMEOUT)
+    connection.sock = socket.create_connection((_destination(host), HTTP_PORT), TIMEOUT)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        response.read()
+        return response.status, response.getheader("Location")
+    finally:
+        connection.close()
+
+
+@pytest.mark.stack
+def test_http_redirects_to_https(hosts: list[str]) -> None:
+    """``http://<host><path>`` answers 308 to ``https://<host><path>`` for every PROXY_HOSTS entry."""
+    for host in hosts:
+        status, location = _http_get_no_redirect(host, REDIRECT_PATH)
+        print(f"http://{host}{REDIRECT_PATH} via {_destination(host)}: {status} -> {location}")
+        assert status == 308, f"http://{host}{REDIRECT_PATH}: expected 308, got {status}"
+        assert location == f"https://{host}{REDIRECT_PATH}", (
+            f"http://{host}{REDIRECT_PATH}: redirected to {location!r}"
+        )
 
 
 @pytest.mark.stack

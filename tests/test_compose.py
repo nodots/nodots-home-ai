@@ -28,6 +28,8 @@ REQUIRED_KEYS = (
     "PIPER_VOICE",
     "PROXY_HOSTS",
     "MA_PROXY_HOSTS",
+    "MDNS_ALIAS",
+    "MDNS_ALIAS_ADDRESS",
 )
 
 # Compose resolves these from the shell as well; cleared for the same reason.
@@ -41,7 +43,11 @@ SERVICES = {
     "caddy": "caddy",
     "music-assistant": "music-assistant",
     "esphome": "esphome",
+    "mdns-alias": "mdns-alias",
 }
+
+# Services that keep no state, hence no bind mount under the data root.
+STATELESS_SERVICES = {"mdns-alias"}
 
 # Host paths the doc mounts verbatim; the only bind sources allowed outside
 # the data root.
@@ -54,6 +60,7 @@ SHARED_DATA_DIRS = {"music"}
 
 MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.9"
 ESPHOME_IMAGE = "ghcr.io/esphome/esphome:2026.10.2"
+ZEROCONF_VERSION = "0.154.0"
 
 
 def write_env(directory: Path, data_root: Path, drop: str | None = None) -> Path:
@@ -170,6 +177,9 @@ def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
     seen_under_root = set()
     for service_name, service in config["services"].items():
         sources = bind_sources(service)
+        if service_name in STATELESS_SERVICES:
+            assert not sources, f"{service_name}: stateless, but binds {sources}"
+            continue
         assert sources, f"{service_name} has no bind mounts"
         for source in sources:
             assert not source.startswith("."), f"{service_name}: relative bind {source}"
@@ -180,7 +190,10 @@ def test_volumes_under_data_root(config: dict, data_root: Path) -> None:
                     f"{service_name}: bind {source} is outside HOME_AI_DATA "
                     f"and is not a doc host path"
                 )
-    expected = {str(data_root / name) for name in set(SERVICES) | SHARED_DATA_DIRS}
+    expected = {
+        str(data_root / name)
+        for name in (set(SERVICES) - STATELESS_SERVICES) | SHARED_DATA_DIRS
+    }
     assert seen_under_root == expected
 
 
@@ -319,3 +332,36 @@ def test_esphome_service(config: dict, data_root: Path) -> None:
     assert "privileged" not in service, "OTA over the network needs no device access"
     binds = {(v["source"], v["target"]) for v in service["volumes"] if v["type"] == "bind"}
     assert binds == {(str(data_root / "esphome"), "/config")}
+
+
+def test_mdns_alias_service(config: dict) -> None:
+    """Host network (mDNS is link-local multicast on UDP 5353), the alias and
+    address from the env file, the script from the inline config, zeroconf
+    pinned in the inline Dockerfile and in the image tag."""
+    values = example_values()
+    service = config["services"]["mdns-alias"]
+    assert service["network_mode"] == "host"
+    assert service["restart"] == "unless-stopped"
+    assert "ports" not in service, "host networking publishes no ports"
+    assert "privileged" not in service
+    assert service["environment"] == {
+        "MDNS_ALIAS": values["MDNS_ALIAS"],
+        "MDNS_ALIAS_ADDRESS": values["MDNS_ALIAS_ADDRESS"],
+    }
+    assert service["image"] == f"home-ai/mdns-alias:zeroconf-{ZEROCONF_VERSION}"
+    assert f"zeroconf=={ZEROCONF_VERSION}" in service["build"]["dockerfile_inline"]
+    assert service["configs"] == [{"source": "mdns_alias", "target": "/mdns_alias.py"}]
+    assert service["command"] == ["python", "/mdns_alias.py"]
+    script = config["configs"]["mdns_alias"]["content"]
+    assert 'os.environ["MDNS_ALIAS"]' in script
+    assert 'os.environ["MDNS_ALIAS_ADDRESS"]' in script
+
+
+def test_mdns_alias_example_is_a_proxy_host() -> None:
+    """Caddy holds a certificate only for PROXY_HOSTS entries; an alias it does
+    not list would resolve and then fail the TLS handshake."""
+    values = example_values()
+    ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
+    assert values["MDNS_ALIAS"] in ha_hosts
+    assert values["MDNS_ALIAS_ADDRESS"] in ha_hosts
+    assert values["MDNS_ALIAS"].endswith(".local")

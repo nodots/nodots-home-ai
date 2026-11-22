@@ -101,6 +101,30 @@ services:
     volumes:
       - ${HOME_AI_DATA:?}/esphome:/config
 
+  # Publishes MDNS_ALIAS (ha.local) as an mDNS A record for MDNS_ALIAS_ADDRESS,
+  # the name PROXY_HOSTS gives Caddy. Host network, so it answers on the LAN
+  # alongside Home Assistant's own mDNS responder (both share UDP 5353). The
+  # host's avahi cannot publish it: its reverse record collides with the
+  # host's own name. The script is inline below, like the Caddyfile; run
+  # `docker compose up -d --force-recreate mdns-alias` after editing it.
+  mdns-alias:
+    container_name: mdns-alias
+    image: home-ai/mdns-alias:zeroconf-0.154.0
+    build:
+      context: .
+      dockerfile_inline: |
+        FROM python:3.12-slim
+        RUN pip install --no-cache-dir zeroconf==0.154.0
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      MDNS_ALIAS: ${MDNS_ALIAS:?}
+      MDNS_ALIAS_ADDRESS: ${MDNS_ALIAS_ADDRESS:?}
+    configs:
+      - source: mdns_alias
+        target: /mdns_alias.py
+    command: ["python", "/mdns_alias.py"]
+
 # Compose interpolates `${...}` in this content; a literal `$` is written `$$`.
 configs:
   caddyfile:
@@ -122,3 +146,40 @@ configs:
         tls internal
         reverse_proxy 127.0.0.1:8095
       }
+
+  # No `$` in this script: Compose would interpolate it.
+  mdns_alias:
+    content: |
+      import ipaddress
+      import os
+      import signal
+
+      from zeroconf import IPVersion, ServiceInfo, Zeroconf
+
+      name = os.environ["MDNS_ALIAS"]
+      address = os.environ["MDNS_ALIAS_ADDRESS"]
+      if not name.endswith(".local"):
+          raise SystemExit(f"MDNS_ALIAS must end in .local: {name!r}")
+      host = name.split(".")[0]
+
+      # Block before Zeroconf starts its threads, so they inherit the mask
+      # and sigwait below receives the signal.
+      signals = {signal.SIGTERM, signal.SIGINT}
+      signal.pthread_sigmask(signal.SIG_BLOCK, signals)
+
+      # A service whose server is the alias: zeroconf answers A queries for
+      # the server name of a registered service. No reverse record is sent.
+      info = ServiceInfo(
+          "_https._tcp.local.",
+          f"{host}._https._tcp.local.",
+          port=443,
+          addresses=[ipaddress.IPv4Address(address).packed],
+          server=f"{name}.",
+      )
+      zc = Zeroconf(interfaces=[address], ip_version=IPVersion.V4Only)
+      zc.register_service(info, allow_name_change=False)
+      print(f"publishing {name} -> {address}", flush=True)
+      received = signal.sigwait(signals)
+      print(f"{signal.Signals(received).name}: unregistering {name}", flush=True)
+      zc.unregister_service(info)
+      zc.close()

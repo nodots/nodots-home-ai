@@ -31,7 +31,7 @@ If you want no cloud at all, skip step 6 and step 8, run step 9 as `.venv/bin/py
 - At least 25 GB free disk: about 15.7 GB of images and the 5.2 GB qwen3:8b model, plus headroom for Home Assistant data and the Whisper and Piper models.
 - A browser for Home Assistant onboarding
 - `openssl`, for `make ca`
-- For HTTPS from other devices: ufw on the HA host, and `avahi-utils` on a second LAN host (the NUC8) to publish the `ha.local` name
+- For HTTPS from other devices: ufw on the HA host
 - An Anthropic API key and internet access, for Claude and for `make test`. Neither is needed for the offline `Local` pipeline.
 - No GPU is required. The stack runs CPU-only.
 
@@ -177,23 +177,11 @@ With the admin API off there is no reload.
 
 ### The `ha.local` name
 
-A second LAN host, the NUC8 (192.168.10.112), publishes `ha.local` over mDNS on the HA host's behalf. The HA host does not publish it itself. A line in `/etc/avahi/hosts` does not work: avahi also publishes a reverse record for the address, and on the HA host that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Instead, a systemd unit runs `avahi-publish -a -R ha.local 192.168.10.103` (`-R` publishes no reverse record). On the NUC8, install `avahi-utils`, then create `/etc/systemd/system/avahi-alias-ha.service`:
+The `mdns-alias` service publishes `MDNS_ALIAS` (`ha.local`) over mDNS as an A record for `MDNS_ALIAS_ADDRESS` (192.168.10.103, a DHCP reservation on the UniFi router). It runs python-zeroconf on the host network beside Home Assistant's own mDNS responder; both share UDP 5353. It binds to `MDNS_ALIAS_ADDRESS`, so it exits if that address is not on the host; update the key, and `PROXY_HOSTS`, if the reservation changes. Both values must appear in `PROXY_HOSTS`, or Caddy has no certificate for them.
 
-```ini
-[Unit]
-Description=Publish ha.local over mDNS
-After=avahi-daemon.service
-Requires=avahi-daemon.service
+Avahi on the host was tried and dropped (it is not installed now): a line in `/etc/avahi/hosts` makes avahi also publish a reverse record for the address, and that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Until this service, a second LAN host (the NUC8) ran `avahi-publish -a -R ha.local 192.168.10.103` instead.
 
-[Service]
-ExecStart=/usr/bin/avahi-publish -a -R ha.local 192.168.10.103
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-```
-
-and enable it with `sudo systemctl enable --now avahi-alias-ha`. The unit hard-codes the HA host's address (192.168.10.103, a DHCP reservation on the UniFi router); update it if that address changes. If the NUC8 is off, `ha.local` does not resolve; `https://192.168.10.103` still works.
+Check it from another LAN host with `dns-sd -G v4 ha.local` (macOS) or `avahi-resolve -4 -n ha.local` (Linux). If the service is down, `ha.local` does not resolve; `https://192.168.10.103` still works.
 
 ### Firewall
 

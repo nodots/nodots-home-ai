@@ -52,6 +52,8 @@ The repository lives at `~/Code/nodots-home-ai/`. The data root lives beside it 
 
 The `.env` file is never committed and is created by `make init` with the real absolute path to `HOME_AI_DATA`.
 
+`pi/office-media/` holds files installed on the office Raspberry Pi; see [Office media player](#office-media-player-raspberry-pi).
+
 `caddy/` holds Caddy's local certificate authority, including its private key. The container creates `caddy/caddy` owned by root with mode 0700, so removing `~/home-ai` needs `sudo`. Losing `caddy/` means a new root certificate and installing it again on every device. `caddy-root.crt` is the public root certificate only, written by `make ca`.
 
 ## Scripts
@@ -238,6 +240,56 @@ Quit Chrome fully and reopen it.
 ### Proxy trust in Home Assistant
 
 HA answers 400 to a request carrying `X-Forwarded-For` from a peer it does not trust, and Caddy sends that header. `ha_configure_http.py` stores the trust for 127.0.0.1 and ::1 in HA's own HTTP config; see [Scripts](#ha_configure_httppy). A LAN peer is still not trusted.
+
+## Office media player (Raspberry Pi)
+
+A Raspberry Pi 5, hostname `office-media`, is the Music Assistant player for the office. It replaced the iPad's browser player on 2026-11-23. It plays over USB to the SMSL DO100 PRO DAC, which feeds the Adam A5X monitors. A reSpeaker XVF3800 will join it later as the office voice satellite; its echo cancellation needs the music to pass through PipeWire on the Pi, so the player outputs to PipeWire, not to an ALSA `hw:` device.
+
+### Host
+
+- Raspberry Pi OS (Debian 13 trixie, 64-bit, desktop), written with Raspberry Pi Imager. User `kenr`, SSH on.
+- Wi-Fi `nodots-unifi`. It cannot join `nodots-6g`: that WLAN is WPA3-only, and Imager writes a WPA2 (`wpa-psk`) profile.
+- UniFi DHCP reservation 192.168.10.106 for the Wi-Fi interface (MAC `88:a2:9e:dd:87:60`), beside the NUC (.103) and the bathroom Voice PE (.104). The router's DHCP pool is .200–.254.
+
+### Player
+
+The player is the [`sendspin`](https://github.com/Sendspin-Protocol/sendspin) CLI's daemon, version 9.1.0, run as a systemd user service. [`pi/office-media/sendspin.service`](pi/office-media/sendspin.service) is the installed unit. To set it up on a fresh Pi:
+
+```bash
+sudo apt-get install -y libportaudio2 pipewire-alsa   # PortAudio for sendspin; ALSA "pipewire" device
+sudo loginctl enable-linger kenr                      # user services run without a login
+python3 -m venv ~/.local/share/sendspin-venv
+~/.local/share/sendspin-venv/bin/pip install sendspin==9.1.0
+mkdir -p ~/.config/systemd/user
+cp sendspin.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now sendspin.service
+```
+
+Without `pipewire-alsa`, the daemon exits with `Audio device 'pipewire' not found.` Without `libportaudio2`, `sendspin` exits with `PortAudio library not found.`
+
+The daemon advertises itself over mDNS, and Music Assistant (Sendspin provider) connects to it and creates the player "Office". Music Assistant's volume drives the PipeWire sink volume (`--hardware-volume` is on by default for the daemon).
+
+### Music Assistant and Home Assistant
+
+- The Home Assistant entity is `media_player.office`, in the Office area. The area is what lets the built-in "pause music in the office" match.
+- The sync group **Downstairs** (`media_player.downstairs`) holds Office, Sala and the bathroom Voice PE.
+- Sync offsets, measured with a 1 s click track recorded on a MacBook microphone placed between two rooms, one room muted at a time:
+
+  | Player | Setting | Value | Without it |
+  |---|---|---|---|
+  | Office | Sendspin static playback delay | 200 ms | Office ~200 ms behind the bathroom |
+  | Sala | `sync_adjust` | −20 ms | Sala ~35–40 ms behind Office |
+
+  A larger Sendspin static delay makes Office play earlier, not later. A negative `sync_adjust` makes Sala play earlier.
+- Record such measurements with `sox -t coreaudio "MacBook Pro Microphone"`. `ffmpeg -f avfoundation` dropped about 11% of the samples, which reads as clock drift.
+
+Two voice automations live in Home Assistant's `automations.yaml`, not in this repository:
+
+- `voice_stop_music`: "stop [the] music in the {room}", "stop [the] music downstairs", "stop downstairs".
+- `voice_move_playback`: "move it to the {room}", "move it downstairs".
+
+Rooms are bathroom, office, sala (or living room) and downstairs. The `Claude` pipeline's agent has no device control, so these commands work only because `prefer_local_intents` lets Home Assistant match them first.
 
 ## Tests and CI
 

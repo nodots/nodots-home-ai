@@ -157,7 +157,7 @@ Each spoken or typed question that Claude answers costs a fraction of a cent in 
 Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
 
 - `https://ha.local`
-- `https://192.168.10.103`
+- `https://192.168.77.103`
 
 Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
 
@@ -165,7 +165,7 @@ Caddy serves HTTP/1.1 and HTTP/2 on 443, with no HTTP/3. On port 80 it answers o
 
 ### `PROXY_HOSTS`
 
-`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.10.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.77.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
 
 ### Configuration changes
 
@@ -179,28 +179,28 @@ With the admin API off there is no reload.
 
 ### The `ha.local` name
 
-The `mdns-alias` service publishes `MDNS_ALIAS` (`ha.local`) over mDNS as an A record for `MDNS_ALIAS_ADDRESS` (192.168.10.103, a DHCP reservation on the UniFi router). It runs python-zeroconf on the host network beside Home Assistant's own mDNS responder; both share UDP 5353. It binds to `MDNS_ALIAS_ADDRESS`, so it exits if that address is not on the host; update the key, and `PROXY_HOSTS`, if the reservation changes. Both values must appear in `PROXY_HOSTS`, or Caddy has no certificate for them.
+The `mdns-alias` service publishes `MDNS_ALIAS` (`ha.local`) over mDNS as an A record for `MDNS_ALIAS_ADDRESS` (192.168.77.103, a DHCP reservation on the UniFi router). It runs python-zeroconf on the host network beside Home Assistant's own mDNS responder; both share UDP 5353. It binds to `MDNS_ALIAS_ADDRESS`, so it exits if that address is not on the host; update the key, and `PROXY_HOSTS`, if the reservation changes. Both values must appear in `PROXY_HOSTS`, or Caddy has no certificate for them.
 
-Avahi on the host was tried and dropped (it is not installed now): a line in `/etc/avahi/hosts` makes avahi also publish a reverse record for the address, and that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Until this service, a second LAN host (the NUC8) ran `avahi-publish -a -R ha.local 192.168.10.103` instead.
+Avahi on the host was tried and dropped (it is not installed now): a line in `/etc/avahi/hosts` makes avahi also publish a reverse record for the address, and that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Until this service, a second LAN host (the NUC8) ran `avahi-publish -a -R ha.local 192.168.10.103` instead (the LAN was 192.168.10.0/24 then).
 
-Check it from another LAN host with `dns-sd -G v4 ha.local` (macOS) or `avahi-resolve -4 -n ha.local` (Linux). If the service is down, `ha.local` does not resolve; `https://192.168.10.103` still works.
+Check it from another LAN host with `dns-sd -G v4 ha.local` (macOS) or `avahi-resolve -4 -n ha.local` (Linux). If the service is down, `ha.local` does not resolve; `https://192.168.77.103` still works.
 
 ### Firewall
 
 ufw admits 443, and 80 for the redirect, from the LAN only:
 
 ```bash
-sudo ufw allow from 192.168.10.0/24 to any port 443 proto tcp
-sudo ufw allow from 192.168.10.0/24 to any port 80 proto tcp
+sudo ufw allow from 192.168.77.0/24 to any port 443 proto tcp
+sudo ufw allow from 192.168.77.0/24 to any port 80 proto tcp
 sudo ufw allow from 2806:104e:c:1836::/64 to any port 443 proto tcp
 ```
 
 The IPv6 prefix is assigned by the ISP and can change; the IPv6 rule then needs replacing. Check `sudo ufw status numbered` for rules that allow 80 or 443 from anywhere, and delete them with `sudo ufw delete <number>`: they make the LAN-only rules meaningless. For browsers and phones, TCP 443 is what carries Home Assistant; TCP 80 only redirects to it.
 
-A Home Assistant Voice PE needs one more rule. Home Assistant sends the satellite its spoken replies as a URL on its auto-detected internal address, `http://192.168.10.103:8123`, and the satellite downloads the audio from there. With 8123 closed to the LAN, every pipeline run still reports `tts-end`, but the device plays nothing; its serial log shows `Failed to connect to URL: http://192.168.10.103:8123/api/esphome/ffmpeg_proxy/...`. Reserve the satellite's address on the router (192.168.10.104 here) and open 8123 to that address only:
+A Home Assistant Voice PE needs one more rule. Home Assistant sends the satellite its spoken replies as a URL on its auto-detected internal address, `http://192.168.77.103:8123`, and the satellite downloads the audio from there. With 8123 closed to the LAN, every pipeline run still reports `tts-end`, but the device plays nothing; its serial log shows `Failed to connect to URL: http://192.168.77.103:8123/api/esphome/ffmpeg_proxy/...`. Reserve the satellite's address on the router (192.168.77.104 here) and open 8123 to that address only:
 
 ```bash
-sudo ufw allow from 192.168.10.104 to any port 8123 proto tcp
+sudo ufw allow from 192.168.77.104 to any port 8123 proto tcp
 ```
 
 The rule follows the satellite's IP; if its reservation changes, replace the rule.
@@ -235,7 +235,7 @@ Quit Chrome fully and reopen it.
 3. Settings, General, About, Certificate Trust Settings: enable full trust for the root.
 4. For Chrome, allow the microphone: Settings, Apps, Chrome, Microphone.
 
-**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.10.103`; `.local` names are unreliable on Android.
+**Android.** Settings, Security, Encryption & credentials, Install a certificate, CA certificate. Use `https://192.168.77.103`; `.local` names are unreliable on Android.
 
 ### Proxy trust in Home Assistant
 
@@ -249,7 +249,7 @@ A Raspberry Pi 5, hostname `office-media`, is the Music Assistant player for the
 
 - Raspberry Pi OS (Debian 13 trixie, 64-bit, desktop), written with Raspberry Pi Imager. User `kenr`, SSH on.
 - Wi-Fi `nodots-unifi`. It cannot join `nodots-6g`: that WLAN is WPA3-only, and Imager writes a WPA2 (`wpa-psk`) profile.
-- UniFi DHCP reservation 192.168.10.106 for the Wi-Fi interface (MAC `88:a2:9e:dd:87:60`), beside the NUC (.103) and the bathroom Voice PE (.104). The router's DHCP pool is .200–.254.
+- UniFi DHCP reservation 192.168.77.106 for the Wi-Fi interface (MAC `88:a2:9e:dd:87:60`), beside the NUC (.103) and the bathroom Voice PE (.104). The router's DHCP pool is .200–.254.
 
 ### Player
 

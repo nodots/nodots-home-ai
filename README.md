@@ -291,6 +291,54 @@ Two voice automations live in Home Assistant's `automations.yaml`, not in this r
 
 Rooms are bathroom, office, sala (or living room) and downstairs. The `Claude` pipeline's agent has no device control, so these commands work only because `prefer_local_intents` lets Home Assistant match them first.
 
+### Guitarix (guitar amp)
+
+An electric guitar plugs into an Apogee JAM 96k on the Pi. Guitarix 0.46.0 (Debian package) processes it and plays through the SMSL DAC, beside Sendspin and AirPlay. Its web UI is at `https://office-media.local`, behind a password.
+
+```
+JAM 96k ─► gxweb_amp ─► gxweb_fx ─► SMSL ─► A5X
+                 ▲ JSON-RPC :7000 (private network namespace)
+   unix socket ─┘ ◄─ websockify 127.0.0.1:8000 ◄─ Caddy :443 (login) ◄─ browser
+```
+
+- **Engine.** [`guitarix-engine`](pi/office-media/guitarix-engine), run by [`guitarix-engine.service`](pi/office-media/guitarix-engine.service) (user unit), starts `pw-jack -p 128 guitarix -N -p 7000 -J -a -n gxweb`. The 128-frame period is 2.7 ms at 48 kHz; the default 1024 frames (21.3 ms) gave an audible delay. `-a` saves changes made from the web UI to `~/.config/guitarix/gxweb_rc`.
+- **No LAN exposure of RPC.** Guitarix's JSON-RPC server listens on every interface and has no authentication. The script runs the engine under `unshare -rn`, which leaves it only a loopback interface; PipeWire is reached over its Unix socket, so audio is unaffected. [`unix_tcp_bridge.py`](pi/office-media/unix_tcp_bridge.py), in the same namespace, exposes the RPC port as `$XDG_RUNTIME_DIR/guitarix-engine.sock` (mode 600).
+- **Wiring.** The script links JAM → `gxweb_amp:in_0` → `gxweb_amp:out_0` → `gxweb_fx:in_0` → SMSL `playback_FL`/`playback_FR` by node name. It exits if the engine's own ports do not appear within 30 s, and then every 2 s re-makes any of the four links that is missing: on 2026-11-28 the JAM link made during boot was gone a minute later, and an unplugged device drops its links too. If the engine or the bridge exits, the script exits 1 and the unit restarts. `-J` stops Guitarix from linking anything itself, including the amp-to-effects link, which the script makes.
+- **Stopping.** Guitarix ignores SIGTERM in this mode, so the unit has `TimeoutStopSec=5`, after which systemd kills it. Changes are already saved by `-a`.
+- **Web UI.** Upstream's `trunk/webui` (Enyo), served by upstream's bundled websockify from [`guitarix-webui.service`](pi/office-media/guitarix-webui.service) on 127.0.0.1:8000. The pip `websockify` does not work: it closes on the text frames the web UI sends (`1003 Unsupported: Text frames are not supported`). [`guitarix-webui-wss.patch`](pi/office-media/guitarix-webui-wss.patch) makes the UI use `wss://` on port 443 when the page is HTTPS; without it the browser blocks the `ws://` connection.
+- **HTTPS and login.** Caddy 2.6 (Debian package) serves [`Caddyfile`](pi/office-media/Caddyfile) with `tls internal` and `basicauth`. The user and bcrypt hash come from `/etc/caddy/guitarix.env` (mode 600, not in this repository) through the drop-in [`caddy-guitarix.conf`](pi/office-media/caddy-guitarix.conf). HTTP on port 80 redirects to HTTPS. Caddy's root certificate is a different one from the NUC's: install it on each device as in [Installing the root certificate](#installing-the-root-certificate).
+
+To set it up on a fresh Pi (Sendspin set up as above):
+
+```bash
+sudo apt-get install -y --no-install-recommends guitarix pipewire-jack
+sudo apt-get install -y caddy
+git clone --depth 1 --filter=blob:none --sparse https://github.com/brummer10/guitarix.git ~/guitarix-webui-src
+cd ~/guitarix-webui-src && git sparse-checkout set trunk/webui
+git submodule update --init --depth 1 trunk/webui/bootplate
+(cd trunk/webui/bootplate && git submodule update --init --depth 1)
+git apply /path/to/guitarix-webui-wss.patch
+cd /path/to/pi/office-media   # a copy of this repository's pi/office-media
+cp guitarix-engine unix_tcp_bridge.py ~/.local/bin/ && chmod +x ~/.local/bin/guitarix-engine
+cp guitarix-engine.service guitarix-webui.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now guitarix-engine.service guitarix-webui.service
+sudo install -m 644 Caddyfile /etc/caddy/Caddyfile
+sudo install -d /etc/systemd/system/caddy.service.d
+sudo install -m 644 caddy-guitarix.conf /etc/systemd/system/caddy.service.d/guitarix.conf
+H=$(caddy hash-password)
+printf 'GUITARIX_WEB_USER=kenr\nGUITARIX_WEB_HASH=%s\n' "$H" | sudo install -m 600 /dev/stdin /etc/caddy/guitarix.env
+sudo systemctl daemon-reload && sudo systemctl restart caddy
+```
+
+The web UI was cloned at guitarix commit `2a357f6`. Start a new engine instance at a low master level (`amp.out_master`, −50 to +4 dB): with the master at −2 dB the output peaked at 1.84, above full scale.
+
+Known limits:
+
+- Guitarix exposes no input meter over RPC. `maxlevel.left`/`maxlevel.right` measure the stereo rack output.
+- `get_updates` with a non-float parameter id crashes the engine (`jsonrpc.cpp:1239-1241` upstream); anything calling RPC must send float meter ids only.
+- The JAM's input gain is set on the JAM itself. On 2026-11-28 it clipped (0.0 dBFS peaks).
+
 ## Tests and CI
 
 Run tests with `make test` (everything except gates) and `make gate` (gates only). Both accept `PYTEST_ARGS` to pass extra pytest arguments: `make test PYTEST_ARGS="-k audio"`.

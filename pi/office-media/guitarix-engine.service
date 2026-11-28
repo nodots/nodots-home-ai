@@ -1,0 +1,14 @@
+[Unit]
+Description=Guitarix engine, headless, private network namespace (office-media)
+After=pipewire.service pipewire-pulse.service wireplumber.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Environment=GX_ENGINE_SOCK=%t/guitarix-engine.sock
+ExecStart=%h/.local/bin/guitarix-engine
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,12 @@
+# /etc/caddy/Caddyfile on the office-media Pi: the Guitarix web UI over HTTPS,
+# behind a password login. Credentials come from /etc/caddy/guitarix.env
+# (see caddy-guitarix.conf); that file is never committed.
+office-media.local, 192.168.77.106 {
+	tls internal
+	basicauth {
+		{$GUITARIX_WEB_USER} {$GUITARIX_WEB_HASH}
+	}
+	# Upstream index.html needs a deploy.sh build; debug.html loads the sources.
+	redir / /debug.html
+	reverse_proxy 127.0.0.1:8000
+}

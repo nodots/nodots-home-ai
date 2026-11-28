@@ -1,11 +1,11 @@
 [Unit]
-Description=Guitarix web UI via upstream's bundled websockify (loopback)
+Description=Guitarix web UIs (nodots-guitarix-ui at /, upstream at /legacy) via upstream websockify (loopback)
 Requires=guitarix-engine.service
 After=guitarix-engine.service
 
 [Service]
 WorkingDirectory=%h/guitarix-webui-src/trunk/webui
-ExecStart=/usr/bin/python3 -m websockify.websocketproxy --web=. --unix-target=%t/guitarix-engine.sock 127.0.0.1:8000
+ExecStart=/usr/bin/python3 -m websockify.websocketproxy --web=%h/guitarix-web --unix-target=%t/guitarix-engine.sock 127.0.0.1:8000
 Restart=on-failure
 RestartSec=5
 

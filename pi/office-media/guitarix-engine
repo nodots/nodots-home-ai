@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# Headless Guitarix engine for the office-media Pi, run by guitarix-engine.service.
+#
+# The engine's JSON-RPC port has no authentication and binds every interface, so
+# the engine runs in a private network namespace (loopback only). A bridge on a
+# Unix socket ($GX_ENGINE_SOCK) is the only way in; websockify and Caddy sit in
+# front of that. PipeWire is reached over its Unix socket, so audio is unaffected.
+set -euo pipefail
+
+if [[ "${1:-}" != "--in-netns" ]]; then
+    exec unshare -rn "$0" --in-netns
+fi
+
+: "${GX_ENGINE_SOCK:?GX_ENGINE_SOCK must name the bridge socket}"
+ip link set lo up
+
+JAM="alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
+SMSL="alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
+
+wait_for_port() {
+    local port="$1" direction="$2"
+    for _ in $(seq 1 60); do
+        if pw-link "$direction" | grep -qxF "$port"; then
+            return 0
+        fi
+        sleep 0.5
+    done
+    echo "guitarix-engine: port $port did not appear within 30 s (pw-link $direction)" >&2
+    exit 1
+}
+
+# Make a link if it is missing. pw-link fails with "File exists" for a link that
+# is already there and with an error for a port that is absent (device unplugged);
+# both leave nothing to do until the next pass.
+ensure_link() {
+    if pw-link "$1" "$2" 2>/dev/null; then
+        echo "guitarix-engine: linked $1 -> $2"
+    fi
+}
+
+ensure_links() {
+    ensure_link "$JAM" gxweb_amp:in_0
+    ensure_link gxweb_amp:out_0 gxweb_fx:in_0
+    ensure_link gxweb_fx:out_0 "${SMSL}:playback_FL"
+    ensure_link gxweb_fx:out_1 "${SMSL}:playback_FR"
+}
+
+# -N headless, -p RPC port, -J no auto-connect, -a auto-save state in server mode.
+pw-jack -p 128 guitarix -N -p 7000 -J -a -n gxweb &
+GX_PID=$!
+
+wait_for_port "gxweb_amp:in_0" -i
+wait_for_port "gxweb_amp:out_0" -o
+wait_for_port "gxweb_fx:out_0" -o
+
+python3 -u "$HOME/.local/bin/unix_tcp_bridge.py" "$GX_ENGINE_SOCK" 127.0.0.1 7000 &
+BRIDGE_PID=$!
+
+# Links made during boot were dropped on 2026-11-28 when PipeWire recreated the
+# JAM node; a replugged device drops them too. Re-make missing links every pass.
+while kill -0 "$GX_PID" 2>/dev/null && kill -0 "$BRIDGE_PID" 2>/dev/null; do
+    ensure_links
+    sleep "${GX_RELINK_INTERVAL:-2}"
+done
+echo "guitarix-engine: engine (pid $GX_PID) or bridge (pid $BRIDGE_PID) exited" >&2
+exit 1

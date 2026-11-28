@@ -1,0 +1,21 @@
+diff --git a/trunk/webui/source/App.js b/trunk/webui/source/App.js
+index ef34e2b..bab863f 100644
+--- a/trunk/webui/source/App.js
++++ b/trunk/webui/source/App.js
+@@ -89,13 +89,14 @@ enyo.kind({
+ 	    h = document.location.hostname||'localhost';
+ 	}
+ 	if (typeof(p) !== "number" || !(p > 0)) {
+-	    p = document.location.port||80;
++	    p = document.location.port||(document.location.protocol === "https:" ? 443 : 80);
+ 	}
+ 	return {host: h, port: p};
+     },
+     retrieveWsUri: function() {
+ 	var s = this.retrieveWsHostPort();
+-	return 'ws://'+s.host+':'+s.port+'/json'
++	var scheme = document.location.protocol === "https:" ? "wss://" : "ws://";
++	return scheme+s.host+':'+s.port+'/json'
+     },
+     setWsUri: function() {
+ 	this.$.guitarix.setUri(this.retrieveWsUri());

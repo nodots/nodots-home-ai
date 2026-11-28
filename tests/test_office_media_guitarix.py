@@ -1,0 +1,396 @@
+"""The office-media Pi's Guitarix rig and its web UI, as installed on the Pi.
+
+Files under ``pi/office-media/`` are copies of what runs on the Pi:
+
+- ``guitarix-engine`` and ``guitarix-engine.service``: the headless engine in a
+  private network namespace (its JSON-RPC port has no authentication, so it
+  must never listen on the LAN), wired by PipeWire node name, with a bridge
+  from a Unix socket to the RPC port.
+- ``unix_tcp_bridge.py``: that bridge.
+- ``guitarix-webui.service``: upstream's bundled websockify, serving the web
+  UI on loopback. The pip websockify rejects the text frames the web UI sends.
+- ``guitarix-webui-wss.patch``: makes the web UI use ``wss://`` on 443 when the
+  page is served over HTTPS.
+- ``Caddyfile`` and ``caddy-guitarix.conf``: HTTPS with a password login in
+  front of websockify; the credentials come from an environment file that is
+  never committed.
+"""
+
+import configparser
+import os
+import re
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+PI = Path(__file__).resolve().parent.parent / "pi" / "office-media"
+ENGINE_SCRIPT = PI / "guitarix-engine"
+ENGINE_UNIT = PI / "guitarix-engine.service"
+WEBUI_UNIT = PI / "guitarix-webui.service"
+BRIDGE = PI / "unix_tcp_bridge.py"
+PATCH = PI / "guitarix-webui-wss.patch"
+CADDYFILE = PI / "Caddyfile"
+CADDY_DROPIN = PI / "caddy-guitarix.conf"
+
+JAM = "alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
+SMSL = "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
+
+
+def load_unit(path: Path) -> configparser.ConfigParser:
+    parser = configparser.ConfigParser(interpolation=None, strict=True)
+    parser.optionxform = str
+    with path.open() as handle:
+        parser.read_file(handle)
+    return parser
+
+
+def script_lines() -> list[str]:
+    return [line.strip() for line in ENGINE_SCRIPT.read_text().splitlines()
+            if line.strip() and not line.strip().startswith("#")]
+
+
+def guitarix_args() -> list[str]:
+    for line in script_lines():
+        if " guitarix " in f" {line} ":
+            return shlex.split(line.rstrip("&").strip())
+    raise AssertionError("no guitarix command line in guitarix-engine")
+
+
+# --- engine script -----------------------------------------------------------
+
+
+def test_engine_script_stops_on_first_error():
+    assert "set -euo pipefail" in script_lines()
+
+
+def test_engine_runs_in_private_network_namespace():
+    text = ENGINE_SCRIPT.read_text()
+    assert re.search(r"exec unshare -rn\b", text), "engine must run in its own network namespace"
+    assert "ip link set lo up" in text
+
+
+def test_engine_is_headless_with_rpc_and_autosave():
+    args = guitarix_args()
+    assert args[:3] == ["pw-jack", "-p", "128"], "128-frame period, accepted by the owner on 2026-11-28"
+    rest = args[3:]
+    assert rest[0] == "guitarix"
+    for flag in ("-N", "-J", "-a"):
+        assert flag in rest, f"guitarix needs {flag}"
+    assert rest[rest.index("-p") + 1] == "7000"
+    assert "-K" not in rest, "-K would drop changes made from the web UI"
+
+
+def test_engine_links_by_node_name():
+    text = ENGINE_SCRIPT.read_text()
+    assert f'JAM="{JAM}"' in text
+    assert f'SMSL="{SMSL}"' in text
+    assert 'ensure_link "$JAM" gxweb_amp:in_0' in text
+    assert "ensure_link gxweb_amp:out_0 gxweb_fx:in_0" in text
+    assert 'ensure_link gxweb_fx:out_0 "${SMSL}:playback_FL"' in text
+    assert 'ensure_link gxweb_fx:out_1 "${SMSL}:playback_FR"' in text
+    assert not re.search(r"pw-link\s+\d", text), "numeric PipeWire IDs change across restarts"
+
+
+def test_engine_fails_when_ports_never_appear():
+    text = ENGINE_SCRIPT.read_text()
+    assert "wait_for_port" in text
+    assert re.search(r"exit 1", text), "a missing port must fail the unit, not continue unwired"
+
+
+def test_engine_starts_the_bridge_on_the_runtime_socket():
+    text = ENGINE_SCRIPT.read_text()
+    assert re.search(
+        r'python3 -u "\$HOME/\.local/bin/unix_tcp_bridge\.py" "\$GX_ENGINE_SOCK" 127\.0\.0\.1 7000 &', text)
+
+
+# --- engine script, run against stub commands ---------------------------------
+
+STUB_PW_LINK = r"""#!/usr/bin/env bash
+# Stub pw-link: ports come from $STUB/ports_{o,i}; links live in $STUB/links.
+case "$1" in
+  -o) cat "$STUB/ports_o" ;;
+  -i) cat "$STUB/ports_i" ;;
+  -l) cat "$STUB/links" ;;
+  *)
+    grep -qxF "$1" "$STUB/ports_o" || { echo "no port $1" >&2; exit 1; }
+    grep -qxF "$2" "$STUB/ports_i" || { echo "no port $2" >&2; exit 1; }
+    if grep -qxF "$1 $2" "$STUB/links"; then echo "failed to link ports: File exists" >&2; exit 1; fi
+    echo "$1 $2" >> "$STUB/links" ;;
+esac
+"""
+
+STUB_PW_JACK = """#!/usr/bin/env bash
+shift 2   # drop -p 128
+exec "$@"
+"""
+
+STUB_GUITARIX = """#!/usr/bin/env bash
+sleep "${STUB_GX_LIFETIME:-1000}"
+exit 3
+"""
+
+STUB_SLEEPER = """#!/usr/bin/env bash
+exec sleep 1000
+"""
+
+EXPECTED_LINKS = [
+    f"{JAM} gxweb_amp:in_0",
+    "gxweb_amp:out_0 gxweb_fx:in_0",
+    f"gxweb_fx:out_0 {SMSL}:playback_FL",
+    f"gxweb_fx:out_1 {SMSL}:playback_FR",
+]
+
+
+def make_stubs(root: Path) -> dict:
+    bin_dir = root / "bin"
+    bin_dir.mkdir()
+    for name, body in {"pw-link": STUB_PW_LINK, "pw-jack": STUB_PW_JACK, "guitarix": STUB_GUITARIX,
+                       "python3": STUB_SLEEPER, "ip": "#!/bin/sh\nexit 0\n"}.items():
+        path = bin_dir / name
+        path.write_text(body)
+        path.chmod(0o755)
+    (root / "ports_o").write_text(f"{JAM}\ngxweb_amp:out_0\ngxweb_fx:out_0\ngxweb_fx:out_1\n")
+    (root / "ports_i").write_text("\n".join(["gxweb_amp:in_0", "gxweb_fx:in_0",
+                                             f"{SMSL}:playback_FL", f"{SMSL}:playback_FR"]) + "\n")
+    (root / "links").write_text("")
+    env = dict(os.environ)
+    env.update(PATH=f"{bin_dir}:{env['PATH']}", STUB=str(root), HOME=str(root),
+               GX_ENGINE_SOCK=str(root / "engine.sock"), GX_RELINK_INTERVAL="0.2")
+    return env
+
+
+def links(root: Path) -> list[str]:
+    return [l for l in (root / "links").read_text().splitlines() if l]
+
+
+def wait_until(predicate, timeout: float) -> bool:
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.1)
+    return predicate()
+
+
+def run_engine_script(env: dict) -> subprocess.Popen:
+    return subprocess.Popen([str(ENGINE_SCRIPT), "--in-netns"], env=env,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+
+
+def stop(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    proc.wait(timeout=5)
+
+
+def test_engine_script_makes_all_links(tmp_path):
+    env = make_stubs(tmp_path)
+    proc = run_engine_script(env)
+    try:
+        assert wait_until(lambda: sorted(links(tmp_path)) == sorted(EXPECTED_LINKS), 10), links(tmp_path)
+    finally:
+        stop(proc)
+
+
+def test_engine_script_relinks_a_dropped_link(tmp_path):
+    """On 2026-11-28 the JAM link made during boot was gone a minute later."""
+    env = make_stubs(tmp_path)
+    proc = run_engine_script(env)
+    try:
+        assert wait_until(lambda: len(links(tmp_path)) == 4, 10)
+        kept = [l for l in links(tmp_path) if not l.startswith(JAM)]
+        (tmp_path / "links").write_text("\n".join(kept) + "\n")
+        assert wait_until(lambda: f"{JAM} gxweb_amp:in_0" in links(tmp_path), 5), "JAM link not restored"
+        assert len(links(tmp_path)) == 4
+    finally:
+        stop(proc)
+
+
+def test_engine_script_exits_nonzero_when_engine_dies(tmp_path):
+    env = make_stubs(tmp_path)
+    env["STUB_GX_LIFETIME"] = "2"
+    proc = run_engine_script(env)
+    try:
+        code = proc.wait(timeout=15)
+    finally:
+        stop(proc)
+    assert code != 0
+
+
+# --- engine unit -------------------------------------------------------------
+
+
+def test_engine_unit_runs_the_script_and_restarts():
+    unit = load_unit(ENGINE_UNIT)
+    assert unit["Service"]["ExecStart"] == "%h/.local/bin/guitarix-engine"
+    assert unit["Service"]["Restart"] == "on-failure"
+    assert unit["Install"]["WantedBy"] == "default.target"
+    assert "pipewire.service" in unit["Unit"]["After"]
+
+
+def test_engine_unit_kills_quickly_on_stop():
+    """Guitarix ignored SIGTERM on 2026-11-28 and held the unit in deactivating."""
+    unit = load_unit(ENGINE_UNIT)
+    assert int(unit["Service"]["TimeoutStopSec"]) <= 10
+
+
+def test_engine_unit_passes_socket_path():
+    unit = load_unit(ENGINE_UNIT)
+    assert unit["Service"]["Environment"] == "GX_ENGINE_SOCK=%t/guitarix-engine.sock"
+
+
+# --- web UI unit -------------------------------------------------------------
+
+
+def test_webui_unit_uses_bundled_websockify_on_loopback():
+    unit = load_unit(WEBUI_UNIT)
+    args = shlex.split(unit["Service"]["ExecStart"])
+    assert args[:3] == ["/usr/bin/python3", "-m", "websockify.websocketproxy"]
+    assert "--web=." in args
+    assert "--unix-target=%t/guitarix-engine.sock" in args
+    assert args[-1] == "127.0.0.1:8000"
+    assert unit["Service"]["WorkingDirectory"] == "%h/guitarix-webui-src/trunk/webui"
+
+
+def test_webui_unit_follows_the_engine():
+    unit = load_unit(WEBUI_UNIT)
+    assert "guitarix-engine.service" in unit["Unit"]["Requires"]
+    assert "guitarix-engine.service" in unit["Unit"]["After"]
+    assert unit["Install"]["WantedBy"] == "default.target"
+
+
+# --- wss patch ---------------------------------------------------------------
+
+
+def test_patch_targets_app_js_and_uses_page_scheme():
+    text = PATCH.read_text()
+    assert "+++ b/trunk/webui/source/App.js" in text
+    added = [l[1:] for l in text.splitlines() if l.startswith("+") and not l.startswith("+++")]
+    joined = "\n".join(added)
+    assert "wss" in joined and "document.location.protocol" in joined
+    assert "443" in joined
+
+
+# --- Caddy -------------------------------------------------------------------
+
+
+def test_caddy_serves_https_with_login_to_loopback():
+    text = CADDYFILE.read_text()
+    assert re.search(r"^office-media\.local, 192\.168\.77\.106 \{", text, re.MULTILINE)
+    assert "tls internal" in text
+    assert re.search(r"basicauth \{\s*\{\$GUITARIX_WEB_USER\} \{\$GUITARIX_WEB_HASH\}\s*\}", text)
+    assert "reverse_proxy 127.0.0.1:8000" in text
+
+
+def test_caddy_sends_root_to_debug_html():
+    """Upstream index.html alerts "No application build found" without a deploy.sh build."""
+    assert re.search(r"^\s*redir / /debug\.html\s*$", CADDYFILE.read_text(), re.MULTILINE)
+
+
+def test_caddy_credentials_are_not_committed():
+    text = CADDYFILE.read_text() + CADDY_DROPIN.read_text()
+    assert not re.search(r"\$2[aby]\$\d\d\$", text), "a bcrypt hash belongs in the env file on the Pi"
+    dropin = load_unit(CADDY_DROPIN)
+    assert dropin["Service"]["EnvironmentFile"] == "/etc/caddy/guitarix.env"
+
+
+# --- bridge (runs it) --------------------------------------------------------
+
+
+def start_echo_server() -> tuple[socket.socket, int]:
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen()
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            data = conn.recv(1024)
+            conn.sendall(b"echo:" + data)
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return srv, srv.getsockname()[1]
+
+
+def connect_unix(path: Path, timeout: float = 5.0) -> socket.socket:
+    deadline = time.time() + timeout
+    while True:
+        try:
+            s = socket.socket(socket.AF_UNIX)
+            s.settimeout(timeout)
+            s.connect(str(path))
+            return s
+        except OSError:
+            s.close()
+            if time.time() > deadline:
+                raise
+            time.sleep(0.05)
+
+
+def run_bridge(sock_path: Path, port: int) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, str(BRIDGE), str(sock_path), "127.0.0.1", str(port)],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+
+def short_sock_dir() -> Path:
+    # AF_UNIX paths are limited to ~104 bytes on macOS; pytest's tmp_path is longer.
+    return Path(tempfile.mkdtemp(prefix="gxb", dir="/tmp"))
+
+
+def test_bridge_relays_both_directions():
+    srv, port = start_echo_server()
+    d = short_sock_dir()
+    proc = run_bridge(d / "b.sock", port)
+    try:
+        s = connect_unix(d / "b.sock")
+        s.sendall(b"ping")
+        assert s.recv(1024) == b"echo:ping"
+        s.close()
+    finally:
+        proc.kill()
+        srv.close()
+
+
+def test_bridge_socket_is_owner_only():
+    srv, port = start_echo_server()
+    d = short_sock_dir()
+    proc = run_bridge(d / "b.sock", port)
+    try:
+        connect_unix(d / "b.sock").close()
+        assert (d / "b.sock").stat().st_mode & 0o777 == 0o600
+    finally:
+        proc.kill()
+        srv.close()
+
+
+def test_bridge_survives_unreachable_upstream():
+    probe = socket.socket()
+    probe.bind(("127.0.0.1", 0))
+    dead_port = probe.getsockname()[1]
+    probe.close()
+    d = short_sock_dir()
+    proc = run_bridge(d / "b.sock", dead_port)
+    try:
+        s = connect_unix(d / "b.sock")
+        assert s.recv(1024) == b"", "client must be closed when the engine is unreachable"
+        s.close()
+        time.sleep(0.2)
+        assert proc.poll() is None, "bridge must keep accepting after an upstream failure"
+    finally:
+        proc.kill()
+        _, err = proc.communicate(timeout=5)
+    assert "127.0.0.1" in err and str(dead_port) in err, "the failure must be logged with its target"

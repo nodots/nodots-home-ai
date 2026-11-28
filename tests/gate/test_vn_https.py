@@ -104,7 +104,7 @@ from gate.test_vc_claude import (
 )
 
 HA_NAME = "ha.local"
-LAN_ADDRESS = "192.168.10.103"
+LAN_ADDRESS = "192.168.77.103"
 LOOPBACK = "127.0.0.1"
 HTTPS_PORT = 443
 HA_PORT = 8123

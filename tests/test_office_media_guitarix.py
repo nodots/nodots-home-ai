@@ -255,7 +255,7 @@ def test_webui_unit_uses_bundled_websockify_on_loopback():
     unit = load_unit(WEBUI_UNIT)
     args = shlex.split(unit["Service"]["ExecStart"])
     assert args[:3] == ["/usr/bin/python3", "-m", "websockify.websocketproxy"]
-    assert "--web=." in args
+    assert "--web=%h/guitarix-web" in args, "webroot: nodots-guitarix-ui build, upstream UI under /legacy"
     assert "--unix-target=%t/guitarix-engine.sock" in args
     assert args[-1] == "127.0.0.1:8000"
     assert unit["Service"]["WorkingDirectory"] == "%h/guitarix-webui-src/trunk/webui"
@@ -291,9 +291,16 @@ def test_caddy_serves_https_with_login_to_loopback():
     assert "reverse_proxy 127.0.0.1:8000" in text
 
 
-def test_caddy_sends_root_to_debug_html():
-    """Upstream index.html alerts "No application build found" without a deploy.sh build."""
-    assert re.search(r"^\s*redir / /debug\.html\s*$", CADDYFILE.read_text(), re.MULTILINE)
+def test_caddy_serves_new_ui_at_root_and_upstream_under_legacy():
+    text = CADDYFILE.read_text()
+    assert not re.search(r"redir / /debug\.html", text), "/ is the nodots-guitarix-ui build now"
+    assert re.search(r"^\s*redir /legacy /legacy/debug\.html\s*$", text, re.MULTILINE)
+    assert re.search(r"^\s*redir /legacy/ /legacy/debug\.html\s*$", text, re.MULTILINE)
+
+
+def test_caddy_revalidates_the_ui_entry_page():
+    """index.html names the hashed asset files; a cached copy would load an old build."""
+    assert re.search(r'^\s*header /\s+Cache-Control "no-cache"\s*$', CADDYFILE.read_text(), re.MULTILINE)
 
 
 def test_caddy_credentials_are_not_committed():
@@ -394,3 +401,90 @@ def test_bridge_survives_unreachable_upstream():
         proc.kill()
         _, err = proc.communicate(timeout=5)
     assert "127.0.0.1" in err and str(dead_port) in err, "the failure must be logged with its target"
+
+
+# --- UI deploy script (runs it against stub ssh/rsync/npm) ----------------------
+
+DEPLOY = Path(__file__).resolve().parent.parent / "scripts" / "deploy_guitarix_ui.sh"
+
+STUB_SSH = """#!/usr/bin/env bash
+# Stub ssh: run the remote command locally, with $FAKE_REMOTE_HOME as the remote $HOME.
+shift  # host
+HOME="$FAKE_REMOTE_HOME" bash -c "$*"
+"""
+
+STUB_RSYNC = """#!/usr/bin/env bash
+# Stub rsync: map host:path to $FAKE_REMOTE_HOME/path and run the real rsync.
+args=()
+for a in "$@"; do
+  if [[ "$a" == *:* && "$a" != -* ]]; then args+=("$FAKE_REMOTE_HOME/${a#*:}"); else args+=("$a"); fi
+done
+exec /usr/bin/rsync "${args[@]}"
+"""
+
+STUB_NPM = """#!/usr/bin/env bash
+# Stub npm: `ci` does nothing; `run build` writes a dist like Vite's.
+if [[ "$1" == "run" && "$2" == "build" ]]; then
+  mkdir -p dist/assets && echo "<html>ui $(git rev-parse --short HEAD)</html>" > dist/index.html && echo js > dist/assets/index-abc.js
+fi
+"""
+
+
+def make_ui_repo(root: Path) -> tuple[Path, str]:
+    repo = root / "ui-repo"
+    repo.mkdir()
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
+    subprocess.run(["git", "init", "-q", "-b", "main", str(repo)], check=True, env=env)
+    (repo / "package.json").write_text("{}")
+    subprocess.run(["git", "-C", str(repo), "add", "."], check=True, env=env)
+    subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "ui"], check=True, env=env)
+    sha = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], check=True, env=env,
+                         capture_output=True, text=True).stdout.strip()
+    return repo, sha
+
+
+def run_deploy(root: Path, repo: Path, ref: str) -> subprocess.CompletedProcess:
+    stubs = root / "bin"
+    stubs.mkdir(exist_ok=True)
+    for name, body in {"ssh": STUB_SSH, "rsync": STUB_RSYNC, "npm": STUB_NPM}.items():
+        (stubs / name).write_text(body)
+        (stubs / name).chmod(0o755)
+    env = {**os.environ, "PATH": f"{stubs}:{os.environ['PATH']}", "FAKE_REMOTE_HOME": str(root / "pi"),
+           "GUITARIX_UI_REPO": str(repo)}
+    return subprocess.run([str(DEPLOY), ref, "office-media"], env=env, capture_output=True, text=True, check=False)
+
+
+def test_deploy_installs_build_with_version_and_legacy_link(tmp_path):
+    repo, sha = make_ui_repo(tmp_path)
+    (tmp_path / "pi").mkdir()
+    result = run_deploy(tmp_path, repo, "main")
+    assert result.returncode == 0, result.stderr
+    web = tmp_path / "pi" / "guitarix-web"
+    assert (web / "index.html").read_text().startswith("<html>ui ")
+    assert (web / "VERSION").read_text().strip() == sha
+    assert os.readlink(web / "legacy") == str(tmp_path / "pi" / "guitarix-webui-src" / "trunk" / "webui")
+
+
+def test_deploy_removes_stale_files_and_keeps_legacy(tmp_path):
+    repo, _ = make_ui_repo(tmp_path)
+    web = tmp_path / "pi" / "guitarix-web"
+    (web / "assets").mkdir(parents=True)
+    (web / "assets" / "index-old.js").write_text("old")
+    assert run_deploy(tmp_path, repo, "main").returncode == 0
+    assert not (web / "assets" / "index-old.js").exists()
+    assert (web / "legacy").is_symlink()
+
+
+def test_deploy_requires_a_ref(tmp_path):
+    result = subprocess.run([str(DEPLOY)], capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    assert "usage" in result.stderr
+
+
+def test_deploy_fails_on_unknown_ref(tmp_path):
+    repo, _ = make_ui_repo(tmp_path)
+    (tmp_path / "pi").mkdir()
+    result = run_deploy(tmp_path, repo, "no-such-ref")
+    assert result.returncode != 0
+    assert not (tmp_path / "pi" / "guitarix-web" / "index.html").exists()

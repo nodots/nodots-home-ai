@@ -305,7 +305,11 @@ JAM 96k ─► gxweb_amp ─► gxweb_fx ─► SMSL ─► A5X
 - **No LAN exposure of RPC.** Guitarix's JSON-RPC server listens on every interface and has no authentication. The script runs the engine under `unshare -rn`, which leaves it only a loopback interface; PipeWire is reached over its Unix socket, so audio is unaffected. [`unix_tcp_bridge.py`](pi/office-media/unix_tcp_bridge.py), in the same namespace, exposes the RPC port as `$XDG_RUNTIME_DIR/guitarix-engine.sock` (mode 600).
 - **Wiring.** The script links JAM → `gxweb_amp:in_0` → `gxweb_amp:out_0` → `gxweb_fx:in_0` → SMSL `playback_FL`/`playback_FR` by node name. It exits if the engine's own ports do not appear within 30 s, and then every 2 s re-makes any of the four links that is missing: on 2026-11-28 the JAM link made during boot was gone a minute later, and an unplugged device drops its links too. If the engine or the bridge exits, the script exits 1 and the unit restarts. `-J` stops Guitarix from linking anything itself, including the amp-to-effects link, which the script makes.
 - **Stopping.** Guitarix ignores SIGTERM in this mode, so the unit has `TimeoutStopSec=5`, after which systemd kills it. Changes are already saved by `-a`.
-- **Web UI.** Upstream's `trunk/webui` (Enyo), served by upstream's bundled websockify from [`guitarix-webui.service`](pi/office-media/guitarix-webui.service) on 127.0.0.1:8000. The pip `websockify` does not work: it closes on the text frames the web UI sends (`1003 Unsupported: Text frames are not supported`). [`guitarix-webui-wss.patch`](pi/office-media/guitarix-webui-wss.patch) makes the UI use `wss://` on port 443 when the page is HTTPS; without it the browser blocks the `ws://` connection.
+- **Web UIs.** [`guitarix-webui.service`](pi/office-media/guitarix-webui.service) runs upstream's bundled websockify on 127.0.0.1:8000 and serves `~/guitarix-web`:
+  - `/`: [nodots-guitarix-ui](https://github.com/nodots/nodots-guitarix-ui) (React + MUI), built on a Mac and installed by [`scripts/deploy_guitarix_ui.sh <git ref>`](scripts/deploy_guitarix_ui.sh), since the Pi has no Node. `~/guitarix-web/VERSION` holds the deployed commit.
+  - `/legacy`: upstream's `trunk/webui` (Enyo), a symlink to `~/guitarix-webui-src/trunk/webui`; Caddy sends `/legacy` to its `debug.html`. [`guitarix-webui-wss.patch`](pi/office-media/guitarix-webui-wss.patch) makes it use `wss://` on port 443 when the page is HTTPS.
+
+  Both UIs reach the engine at `/json`. The pip `websockify` does not work: it closes on the text frames the UIs send (`1003 Unsupported: Text frames are not supported`). websockify serves the files rather than Caddy because `/home/kenr` is mode 700 and Caddy runs as `caddy`.
 - **HTTPS and login.** Caddy 2.6 (Debian package) serves [`Caddyfile`](pi/office-media/Caddyfile) with `tls internal` and `basicauth`. The user and bcrypt hash come from `/etc/caddy/guitarix.env` (mode 600, not in this repository) through the drop-in [`caddy-guitarix.conf`](pi/office-media/caddy-guitarix.conf). HTTP on port 80 redirects to HTTPS. Caddy's root certificate is a different one from the NUC's: install it on each device as in [Installing the root certificate](#installing-the-root-certificate).
 
 To set it up on a fresh Pi (Sendspin set up as above):
@@ -330,6 +334,8 @@ H=$(caddy hash-password)
 printf 'GUITARIX_WEB_USER=kenr\nGUITARIX_WEB_HASH=%s\n' "$H" | sudo install -m 600 /dev/stdin /etc/caddy/guitarix.env
 sudo systemctl daemon-reload && sudo systemctl restart caddy
 ```
+
+Then, from a Mac with Node 22 and this repository: `scripts/deploy_guitarix_ui.sh main`.
 
 The web UI was cloned at guitarix commit `2a357f6`. Start a new engine instance at a low master level (`amp.out_master`, −50 to +4 dB): with the master at −2 dB the output peaked at 1.84, above full scale.
 

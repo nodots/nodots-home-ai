@@ -6,7 +6,11 @@ office-media.local, 192.168.77.106 {
 	basicauth {
 		{$GUITARIX_WEB_USER} {$GUITARIX_WEB_HASH}
 	}
-	# Upstream index.html needs a deploy.sh build; debug.html loads the sources.
-	redir / /debug.html
+	# / is the nodots-guitarix-ui build (scripts/deploy_guitarix_ui.sh). Upstream's
+	# web UI is under /legacy; its index.html needs a build, debug.html loads the sources.
+	redir /legacy /legacy/debug.html
+	redir /legacy/ /legacy/debug.html
+	# index.html names the hashed asset files; revalidate it so a new build loads.
+	header / Cache-Control "no-cache"
 	reverse_proxy 127.0.0.1:8000
 }

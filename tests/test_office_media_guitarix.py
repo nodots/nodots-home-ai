@@ -11,9 +11,8 @@ Files under ``pi/office-media/`` are copies of what runs on the Pi:
   UI on loopback. The pip websockify rejects the text frames the web UI sends.
 - ``guitarix-webui-wss.patch``: makes the web UI use ``wss://`` on 443 when the
   page is served over HTTPS.
-- ``Caddyfile`` and ``caddy-guitarix.conf``: HTTPS with a password login in
-  front of websockify; the credentials come from an environment file that is
-  never committed.
+- ``Caddyfile``: HTTPS in front of websockify, for private and link-local
+  client addresses; no login.
 """
 
 import configparser
@@ -283,11 +282,16 @@ def test_patch_targets_app_js_and_uses_page_scheme():
 # --- Caddy -------------------------------------------------------------------
 
 
-def test_caddy_serves_https_with_login_to_loopback():
+def test_caddy_serves_https_to_loopback_for_lan_clients_only():
+    """No login: Safari on the iPad asked for the Basic-auth password on every refresh
+    (2026-11-28). Access is limited to private and link-local addresses instead."""
     text = CADDYFILE.read_text()
     assert re.search(r"^office-media\.local, 192\.168\.77\.106 \{", text, re.MULTILINE)
     assert "tls internal" in text
-    assert re.search(r"basicauth \{\s*\{\$GUITARIX_WEB_USER\} \{\$GUITARIX_WEB_HASH\}\s*\}", text)
+    assert "basicauth" not in text
+    assert re.search(r"^\s*@outside not remote_ip private_ranges fe80::/10\s*$", text, re.MULTILINE)
+    # abort sorts after reverse_proxy in Caddy's directive order, so it sits in a handle block
+    assert re.search(r"^\s*handle @outside \{\s*abort\s*\}\s*$", text, re.MULTILINE)
     assert "reverse_proxy 127.0.0.1:8000" in text
 
 
@@ -303,11 +307,8 @@ def test_caddy_revalidates_the_ui_entry_page():
     assert re.search(r'^\s*header /\s+Cache-Control "no-cache"\s*$', CADDYFILE.read_text(), re.MULTILINE)
 
 
-def test_caddy_credentials_are_not_committed():
-    text = CADDYFILE.read_text() + CADDY_DROPIN.read_text()
-    assert not re.search(r"\$2[aby]\$\d\d\$", text), "a bcrypt hash belongs in the env file on the Pi"
-    dropin = load_unit(CADDY_DROPIN)
-    assert dropin["Service"]["EnvironmentFile"] == "/etc/caddy/guitarix.env"
+def test_caddy_login_files_are_gone():
+    assert not CADDY_DROPIN.exists(), "the credentials drop-in served the removed basicauth"
 
 
 # --- bridge (runs it) --------------------------------------------------------

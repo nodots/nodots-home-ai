@@ -293,7 +293,7 @@ Rooms are bathroom, office, sala (or living room) and downstairs. The `Claude` p
 
 ### Guitarix (guitar amp)
 
-An electric guitar plugs into an Apogee JAM 96k on the Pi. Guitarix 0.46.0 (Debian package) processes it and plays through the SMSL DAC, beside Sendspin and AirPlay. Its web UI is at `https://office-media.local`, behind a password.
+An electric guitar plugs into an Apogee JAM 96k on the Pi. Guitarix 0.46.0 (Debian package) processes it and plays through the SMSL DAC, beside Sendspin and AirPlay. Its web UI is at `https://office-media.local`, for devices on the home network.
 
 ```
 JAM 96k ─► gxweb_amp ─► gxweb_fx ─► SMSL ─► A5X
@@ -310,7 +310,7 @@ JAM 96k ─► gxweb_amp ─► gxweb_fx ─► SMSL ─► A5X
   - `/legacy`: upstream's `trunk/webui` (Enyo), a symlink to `~/guitarix-webui-src/trunk/webui`; Caddy sends `/legacy` to its `debug.html`. [`guitarix-webui-wss.patch`](pi/office-media/guitarix-webui-wss.patch) makes it use `wss://` on port 443 when the page is HTTPS.
 
   Both UIs reach the engine at `/json`. The pip `websockify` does not work: it closes on the text frames the UIs send (`1003 Unsupported: Text frames are not supported`). websockify serves the files rather than Caddy because `/home/kenr` is mode 700 and Caddy runs as `caddy`.
-- **HTTPS and login.** Caddy 2.6 (Debian package) serves [`Caddyfile`](pi/office-media/Caddyfile) with `tls internal` and `basicauth`. The user and bcrypt hash come from `/etc/caddy/guitarix.env` (mode 600, not in this repository) through the drop-in [`caddy-guitarix.conf`](pi/office-media/caddy-guitarix.conf). HTTP on port 80 redirects to HTTPS. Caddy's root certificate is a different one from the NUC's: install it on each device as in [Installing the root certificate](#installing-the-root-certificate).
+- **HTTPS, LAN only.** Caddy 2.6 (Debian package) serves [`Caddyfile`](pi/office-media/Caddyfile) with `tls internal`. It drops connections from addresses outside `private_ranges` and `fe80::/10`. There is no login: with Basic auth, Safari on the iPad asked for the password again on every refresh. HTTP on port 80 redirects to HTTPS. Caddy's root certificate is a different one from the NUC's: install it on each device as in [Installing the root certificate](#installing-the-root-certificate).
 
 To set it up on a fresh Pi (Sendspin set up as above):
 
@@ -328,11 +328,7 @@ cp guitarix-engine.service guitarix-webui.service ~/.config/systemd/user/
 systemctl --user daemon-reload
 systemctl --user enable --now guitarix-engine.service guitarix-webui.service
 sudo install -m 644 Caddyfile /etc/caddy/Caddyfile
-sudo install -d /etc/systemd/system/caddy.service.d
-sudo install -m 644 caddy-guitarix.conf /etc/systemd/system/caddy.service.d/guitarix.conf
-H=$(caddy hash-password)
-printf 'GUITARIX_WEB_USER=kenr\nGUITARIX_WEB_HASH=%s\n' "$H" | sudo install -m 600 /dev/stdin /etc/caddy/guitarix.env
-sudo systemctl daemon-reload && sudo systemctl restart caddy
+sudo systemctl restart caddy
 ```
 
 Then, from a Mac with Node 22 and this repository: `scripts/deploy_guitarix_ui.sh main`.

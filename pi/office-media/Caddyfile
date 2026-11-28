@@ -1,10 +1,11 @@
-# /etc/caddy/Caddyfile on the office-media Pi: the Guitarix web UI over HTTPS,
-# behind a password login. Credentials come from /etc/caddy/guitarix.env
-# (see caddy-guitarix.conf); that file is never committed.
+# /etc/caddy/Caddyfile on the office-media Pi: the Guitarix web UIs over HTTPS,
+# for clients on private or link-local addresses. There is no login: Safari on
+# the iPad asked for the Basic-auth password again on every refresh.
 office-media.local, 192.168.77.106 {
 	tls internal
-	basicauth {
-		{$GUITARIX_WEB_USER} {$GUITARIX_WEB_HASH}
+	@outside not remote_ip private_ranges fe80::/10
+	handle @outside {
+		abort
 	}
 	# / is the nodots-guitarix-ui build (scripts/deploy_guitarix_ui.sh). Upstream's
 	# web UI is under /legacy; its index.html needs a build, debug.html loads the sources.

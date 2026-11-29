@@ -489,3 +489,11 @@ def test_deploy_fails_on_unknown_ref(tmp_path):
     result = run_deploy(tmp_path, repo, "no-such-ref")
     assert result.returncode != 0
     assert not (tmp_path / "pi" / "guitarix-web" / "index.html").exists()
+
+
+def test_caddy_streams_the_coach_under_coach():
+    """The coach's Server-Sent Events need flushing as they are written, not buffered."""
+    assert re.search(
+        r"handle_path /coach/\* \{\s*reverse_proxy 127\.0\.0\.1:8010 \{\s*flush_interval -1\s*\}\s*\}",
+        CADDYFILE.read_text(),
+    )

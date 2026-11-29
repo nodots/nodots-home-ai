@@ -1,0 +1,28 @@
+#!/bin/bash
+# noise-record LABEL [SECONDS]
+#
+# Records the JAM input (dry) and what goes to the SMSL (wet) at the same time,
+# for SECONDS (default 6), to ~/recordings/noise/LABEL-{dry,wet}.wav, then
+# prints noise_analyze.py's summary of both. Run it on the Pi as the user that
+# runs PipeWire.
+#
+# The wet side records the SMSL sink's monitor (stream.capture.sink=true):
+# on 2026-11-28 --target=gxweb_fx recorded silence.
+set -euo pipefail
+
+label=${1:?usage: noise-record LABEL [SECONDS]}
+seconds=${2:-6}
+dir=${NOISE_DIR:-$HOME/recordings/noise}
+here=$(dirname "$(readlink -f "$0")")
+jam=alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback
+smsl=alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo
+
+mkdir -p "$dir"
+# timeout ends each recording with status 124
+timeout "$seconds" pw-record --target="$jam" --rate=48000 --channels=1 --format=s32 "$dir/$label-dry.wav" >/dev/null 2>&1 &
+dry=$!
+timeout "$seconds" pw-record -P stream.capture.sink=true --target="$smsl" --rate=48000 --channels=2 --format=s32 "$dir/$label-wet.wav" >/dev/null 2>&1 &
+wet=$!
+wait "$dry" || [ $? -eq 124 ]
+wait "$wet" || [ $? -eq 124 ]
+python3 "$here/noise_analyze.py" "$dir/$label-dry.wav" "$dir/$label-wet.wav"

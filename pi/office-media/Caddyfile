@@ -13,5 +13,11 @@ office-media.local, 192.168.77.106 {
 	redir /legacy/ /legacy/debug.html
 	# index.html names the hashed asset files; revalidate it so a new build loads.
 	header / Cache-Control "no-cache"
+	# The play-along coach (coach/coach_server.py): Server-Sent Events, flushed as written.
+	handle_path /coach/* {
+		reverse_proxy 127.0.0.1:8010 {
+			flush_interval -1
+		}
+	}
 	reverse_proxy 127.0.0.1:8000
 }

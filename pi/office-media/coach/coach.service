@@ -1,0 +1,13 @@
+[Unit]
+Description=Play-along chord coach (office-media)
+After=pipewire.service wireplumber.service guitarix-engine.service
+Wants=pipewire.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u %h/.local/share/coach/coach_server.py --song %h/recordings/coach/act-we-act --title "The Act We Act"
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

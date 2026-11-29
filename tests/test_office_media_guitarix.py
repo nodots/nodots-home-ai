@@ -76,7 +76,7 @@ def test_engine_runs_in_private_network_namespace():
 
 def test_engine_is_headless_with_rpc_and_autosave():
     args = guitarix_args()
-    assert args[:3] == ["pw-jack", "-p", "128"], "128-frame period, accepted by the owner on 2026-11-28"
+    assert args[:3] == ["pw-jack", "-p", "256"], "256-frame period: 128 gave about one xrun a minute on 2026-11-28, 256 none in 87 s"
     rest = args[3:]
     assert rest[0] == "guitarix"
     for flag in ("-N", "-J", "-a"):
@@ -125,7 +125,7 @@ esac
 """
 
 STUB_PW_JACK = """#!/usr/bin/env bash
-shift 2   # drop -p 128
+shift 2   # drop -p 256
 exec "$@"
 """
 

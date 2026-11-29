@@ -46,7 +46,7 @@ ensure_links() {
 }
 
 # -N headless, -p RPC port, -J no auto-connect, -a auto-save state in server mode.
-pw-jack -p 128 guitarix -N -p 7000 -J -a -n gxweb &
+pw-jack -p 256 guitarix -N -p 7000 -J -a -n gxweb &
 GX_PID=$!
 
 wait_for_port "gxweb_amp:in_0" -i

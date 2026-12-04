@@ -1,0 +1,224 @@
+- id: voice_artist_in_office
+  alias: 'Voice: Play an artist in the office'
+  description: Searches Music Assistant for the artist and plays the best match on
+    the office player. Phrases naming audible, an audiobook, a podcast or an episode
+    are left to their own automations.
+  triggers:
+  - trigger: conversation
+    command:
+    - play [the] (artist|music by|songs by) {artist} in [the] office
+    - play {artist} in [the] office
+  conditions:
+  - condition: template
+    value_template: '{{ not (trigger.slots.artist | lower is search("audible|audiobook|book|podcast|episode|^(some |my )?(music|songs|something|anything|tunes)$")) }}'
+  actions:
+  - action: music_assistant.search
+    data:
+      config_entry_id: 01M6WGG34XAZJQRDTM5F1TY9YQ
+      name: '{{ trigger.slots.artist }}'
+      media_type:
+      - artist
+      limit: 1
+    response_variable: found
+  - if:
+    - condition: template
+      value_template: '{{ found.artists | length == 0 }}'
+    then:
+    - set_conversation_response: '{{ ''I could not find an artist called '' ~ trigger.slots.artist }}'
+    - stop: Artist not found
+  - action: music_assistant.play_media
+    target:
+      entity_id: media_player.office
+    data:
+      media_id: '{{ found.artists[0].uri }}'
+      media_type: artist
+      enqueue: replace
+  - set_conversation_response: '{{ ''Playing '' ~ found.artists[0].name ~ '' in the office'' }}'
+  mode: single
+- id: voice_play_here
+  alias: 'Voice: Play music in the room of the device that heard it'
+  description: '"play X" plays X on the player in the same area as the voice device
+    (Voice PE). X is an artist, track or album (exact name match preferred). Phrases
+    that name audible, a book, a podcast, an episode or the news, or end in "in [the]
+    <room>", are left to their own automations.'
+  triggers:
+  - trigger: conversation
+    command:
+    - play [the] (album|artist|song|track) {name}
+    - play {name}
+  conditions:
+  - condition: template
+    value_template: '{{ not (trigger.slots.name | lower is search("audible|audiobook|book|podcast|episode|news|^(some |my )?(music|songs|something|anything|tunes)$| in (the )?(bathroom|office|sala|salah|living room)$")) }}'
+  actions:
+  - variables:
+      players:
+        bathroom: media_player.home_assistant_voice_0ada98
+        office: media_player.office
+        sala: media_player.sala
+      area: '{{ area_id(trigger.device_id) if trigger.device_id else none }}'
+      player: '{{ players.get(area) if area else none }}'
+      name: '{{ trigger.slots.name | trim }}'
+      kind: '{{ (trigger.sentence | lower | regex_findall("^play (?:the )?(album|artist|song|track) ") | first | default("")) }}'
+  - if:
+    - condition: template
+      value_template: '{{ player is none }}'
+    then:
+    - set_conversation_response: I do not know which room you are in
+    - stop: No player for this device
+  - action: music_assistant.search
+    data:
+      config_entry_id: 01M6WGG34XAZJQRDTM5F1TY9YQ
+      name: '{{ name }}'
+      media_type: '{{ {"album": ["album"], "artist": ["artist"], "song": ["track"], "track": ["track"]}.get(kind, ["artist", "track", "album"]) }}'
+      limit: 3
+    response_variable: found
+  - variables:
+      all: '{{ (found.artists | default([])) + (found.tracks | default([])) + (found.albums | default([])) }}'
+      names: '{{ all | map(attribute="name") | map("lower") | list }}'
+      idx: '{{ names.index(name | lower) if (name | lower) in names else -1 }}'
+      artists: '{{ found.artists | default([]) }}'
+      pick: '{{ all[idx] if idx >= 0 else (artists[0] if artists | length > 0 else (all[0] if all | length > 0 else none)) }}'
+  - if:
+    - condition: template
+      value_template: '{{ pick is none }}'
+    then:
+    - set_conversation_response: '{{ ''I could not find '' ~ name }}'
+    - stop: Nothing found
+  - action: music_assistant.play_media
+    target:
+      entity_id: '{{ player }}'
+    data:
+      media_id: '{{ pick.uri }}'
+      media_type: '{{ pick.media_type }}'
+      enqueue: replace
+  - set_conversation_response: '{{ ''Playing '' ~ pick.name ~ '' in the '' ~ area }}'
+  mode: single
+- id: voice_shuffle_local
+  alias: 'Voice: Shuffle the local library'
+  description: '"play music", "play something", "shuffle my music" (optionally "in [the]
+    office") queues 40 random tracks that have a local file, in the office or in
+    the room of the device that heard it.'
+  triggers:
+  - trigger: conversation
+    command:
+    - play [some] (music|songs|something|anything|tunes) [in [the] office]
+    - play my music [in [the] office]
+    - shuffle [my] (music|library|songs) [in [the] office]
+  conditions: []
+  actions:
+  - variables:
+      players:
+        bathroom: media_player.home_assistant_voice_0ada98
+        office: media_player.office
+        sala: media_player.sala
+      area: '{{ ''office'' if (trigger.sentence | lower is search(''office'')) else (area_id(trigger.device_id)
+        if trigger.device_id else none) }}'
+      player: '{{ players.get(area) if area else none }}'
+  - if:
+    - condition: template
+      value_template: '{{ player is none }}'
+    then:
+    - set_conversation_response: I do not know which room you are in
+    - stop: No player for this device
+  - action: shell_command.ma_shuffle_local
+    response_variable: lookup
+  - variables:
+      r: '{{ lookup.stdout | from_json if lookup.returncode == 0 and lookup.stdout
+        else {''found'': false} }}'
+  - if:
+    - condition: template
+      value_template: '{{ not r.found }}'
+    then:
+    - set_conversation_response: I could not find local music to play
+    - stop: No local tracks
+  - action: music_assistant.play_media
+    target:
+      entity_id: '{{ player }}'
+    data:
+      media_id: '{{ r.uris }}'
+      media_type: track
+      enqueue: replace
+  - set_conversation_response: '{{ ''Shuffling your local library in the '' ~ area }}'
+  mode: single
+- id: voice_skip_track
+  alias: 'Voice: Skip to the next track'
+  description: '"skip", "skip this song", "next song" go to the next track on the
+    player in the area of the device that heard it.'
+  triggers:
+  - trigger: conversation
+    command:
+    - skip [this] [(song|track|one)]
+    - skip to [the] next [(song|track|one)]
+    - next (song|one)
+  conditions: []
+  actions:
+  - variables:
+      players:
+        bathroom: media_player.home_assistant_voice_0ada98
+        office: media_player.office
+        sala: media_player.sala
+      area: '{{ area_id(trigger.device_id) if trigger.device_id else none }}'
+      player: '{{ players.get(area) if area else none }}'
+  - if:
+    - condition: template
+      value_template: '{{ player is none }}'
+    then:
+    - set_conversation_response: I do not know which room you are in
+    - stop: No player for this device
+  - if:
+    - condition: template
+      value_template: '{{ not is_state(player, ''playing'') }}'
+    then:
+    - set_conversation_response: '{{ ''Nothing is playing in the '' ~ area }}'
+    - stop: Nothing playing
+  - action: media_player.media_next_track
+    target:
+      entity_id: '{{ player }}'
+  - set_conversation_response: Skipped
+  mode: single
+- id: duck_music_while_listening
+  alias: 'Voice: Duck music while the satellite listens'
+  description: Drops the volume of the player in the satellite's area to 15% while
+    the Voice PE listens and speaks, then restores it when the satellite is idle
+    again (30 s limit). Only acts when that player is playing.
+  triggers:
+  - trigger: state
+    entity_id: assist_satellite.home_assistant_voice_0ada98_assist_satellite
+    to: listening
+  conditions: []
+  actions:
+  - variables:
+      players:
+        bathroom: media_player.home_assistant_voice_0ada98
+        office: media_player.office
+        sala: media_player.sala
+      area: '{{ area_id(trigger.entity_id) }}'
+      player: '{{ players.get(area) if area else none }}'
+  - if:
+    - condition: template
+      value_template: '{{ player is none or not is_state(player, ''playing'') }}'
+    then:
+    - stop: Nothing to duck
+  - variables:
+      original: '{{ state_attr(player, ''volume_level'') }}'
+  - if:
+    - condition: template
+      value_template: '{{ original > 0.15 }}'
+    then:
+    - action: media_player.volume_set
+      target:
+        entity_id: '{{ player }}'
+      data:
+        volume_level: 0.15
+    - wait_for_trigger:
+      - trigger: state
+        entity_id: assist_satellite.home_assistant_voice_0ada98_assist_satellite
+        to: idle
+      timeout: '00:00:30'
+      continue_on_timeout: true
+    - action: media_player.volume_set
+      target:
+        entity_id: '{{ player }}'
+      data:
+        volume_level: '{{ original }}'
+  mode: single

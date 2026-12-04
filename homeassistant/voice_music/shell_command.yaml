@@ -1,0 +1,3 @@
+# Add under `shell_command:` in /config/configuration.yaml, then call
+# shell_command.reload (no HA restart needed).
+ma_shuffle_local: python3 /config/ma_shuffle_local.py

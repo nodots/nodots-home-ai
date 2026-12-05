@@ -52,7 +52,7 @@ DOC_HOST_BINDS = {"/etc/localtime", "/run/dbus"}
 # the Google Drive backup, not by any container.
 SHARED_DATA_DIRS = {"music"}
 
-MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.9"
+MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.14"
 ESPHOME_IMAGE = "ghcr.io/esphome/esphome:2026.10.2"
 
 

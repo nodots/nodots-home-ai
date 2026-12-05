@@ -13,7 +13,7 @@ CEC: every send from the Pi times out there.
 |---|---|---|
 | `guitar-remote` | `~/bin/guitar-remote` (mode 755) | forced command for Home Assistant's SSH key; `tv-on` wakes the TV over HDMI-CEC and switches it to HDMI 1 |
 | `cec-playback.service` | `~/.config/systemd/user/cec-playback.service` | registers the Pi as CEC playback device `office-media` on HDMI0 at boot |
-| `ha-dashboard.desktop` | `~/.config/autostart/ha-dashboard.desktop` | opens Chromium on the HA dashboard at desktop login |
+| `ha-dashboard.desktop` | `~/.config/autostart/ha-dashboard.desktop` | opens Chromium in kiosk mode (fullscreen, no tabs, address bar or panel) on the HA dashboard at desktop login; Alt+F4 or `pkill -x chromium` closes it |
 | `labwc-rc.xml` | `~/.config/labwc/rc.xml` | `/etc/xdg/labwc/rc.xml` with the window theme set to `PiXonyx` (dark) |
 | `desktop-items.conf` | `~/.config/pcmanfm/default/desktop-items-0.conf` and `desktop-items-HDMI-A-1.conf` | `/etc/xdg/pcmanfm/default/desktop-items-0.conf` with the wallpaper set to `RPiSystem_dark.png` |
 

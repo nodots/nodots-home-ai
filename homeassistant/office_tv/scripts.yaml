@@ -28,3 +28,24 @@ office_tv_hdmi1:
       entity_id: media_player.android_tv_192_168_77_200
     data:
       command: am start -a android.intent.action.VIEW -d content://android.media.tv/passthrough/com.tcl.tvinput%2F.TvPassThroughService%2FHW15
+office_tv_youtube:
+  alias: Office TV YouTube
+  description: Opens a YouTube link on the office TV (TCL 75QM5K) in the YouTube app,
+    via the Android TV Remote integration. Sound goes TV → ARC → SMSL DO100 PRO →
+    ADAMs.
+  icon: mdi:youtube
+  mode: single
+  fields:
+    url:
+      name: URL
+      description: YouTube link, e.g. https://www.youtube.com/watch?v=<id>
+      required: true
+      example: https://www.youtube.com/watch?v=dQw4w9WgXcQ
+      selector:
+        text: {}
+  sequence:
+  - action: remote.turn_on
+    target:
+      entity_id: remote.smart_tv_pro
+    data:
+      activity: '{{ url }}'

@@ -7,7 +7,7 @@ them.
 
 | File | Goes to | Purpose |
 |---|---|---|
-| `scripts.yaml` | appended to `/config/scripts.yaml` | two scripts, below |
+| `scripts.yaml` | appended to `/config/scripts.yaml` | three scripts, below |
 
 Scripts:
 
@@ -18,6 +18,11 @@ Scripts:
 - `office_tv_hdmi1` ("Office TV to HDMI 1 (Pi)"): switches the TV to HDMI 1 over
   ADB by starting the passthrough input
   `com.tcl.tvinput/.TvPassThroughService/HW15`.
+- `office_tv_youtube` ("Office TV YouTube"): opens the YouTube link in field
+  `url` in the TV's YouTube app, by `remote.turn_on` on `remote.smart_tv_pro`
+  with the link as `activity`. Tested 2026-12-05 with
+  `https://www.youtube.com/watch?v=jNQXAC9IVRw`: the TV's media session reported
+  the video playing.
 
 Install notes:
 
@@ -31,3 +36,10 @@ Install notes:
 - The input ids come from `dumpsys tv_input` on the TV: `HW15`, `HW16` and `HW17`
   are `hdmi_port` 1, 2 and 3. The Android TV Remote key `TV_INPUT_HDMI_1` has no
   effect on this TV.
+- `office_tv_youtube` needs the Android TV Remote integration, which creates
+  `remote.smart_tv_pro`.
+- Sound lagged the picture on 2026-12-05 because the TV was also streaming
+  audio over Bluetooth A2DP to a paired laptop, which played it through its
+  own speakers. Unpairing the laptop fixed it; ARC to the SMSL DO100 PRO is in
+  sync. Check `dumpsys audio` (`Connected devices`) on the TV for a `bt_a2dp`
+  device if sync drifts again.

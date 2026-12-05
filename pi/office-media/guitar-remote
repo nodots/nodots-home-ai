@@ -1,0 +1,33 @@
+#!/bin/bash
+# Forced command for Home Assistant's SSH key (authorized_keys command=).
+# Accepts only: start | stop | status | play | stopplay | tv-on
+set -uo pipefail
+export PATH="$HOME/bin:/usr/local/bin:/usr/bin:/bin"
+
+case "${SSH_ORIGINAL_COMMAND:-}" in
+    start|stop|status)
+        exec guitar-rec "$SSH_ORIGINAL_COMMAND" ;;
+    play)
+        f=$(ls -1t "$HOME"/recordings/acoustic/take-*-s24.wav 2>/dev/null | head -1)
+        [ -n "$f" ] || { echo "guitar-remote: no takes" >&2; exit 1; }
+        setsid nohup guitar-play "$f" >/dev/null 2>&1 < /dev/null &
+        sleep 0.5
+        pgrep -f "pw-play --target .*$(basename "$f")" >/dev/null \
+            || { echo "guitar-remote: playback did not start" >&2; exit 1; }
+        echo "playing $f" ;;
+    stopplay)
+        pids=$(pgrep -f "pw-play --target .* $HOME/recordings/acoustic/" || true)
+        [ -n "$pids" ] || { echo "not playing"; exit 0; }
+        kill -INT $pids
+        echo "stopped" ;;
+    tv-on)
+        # HDMI-CEC on HDMI0 (TV input HDMI 1): wake the TV, switch it to the Pi.
+        out=$(cec-ctl -d0 --to 0 --image-view-on 2>&1; cec-ctl -d0 --to 0 --active-source phys-addr=1.0.0.0 2>&1)
+        if grep -q "Tx, " <<<"$out"; then
+            echo "guitar-remote: tv-on failed" >&2; echo "$out" >&2; exit 1
+        fi
+        echo "tv on" ;;
+    *)
+        echo "guitar-remote: refused '${SSH_ORIGINAL_COMMAND:-}'" >&2
+        exit 2 ;;
+esac

@@ -1,0 +1,30 @@
+office_tv_on:
+  alias: Office TV on
+  description: Turns on the office TV (TCL Google TV) and switches it to the Pi on
+    input HDMI 1, over HDMI-CEC from the office Pi (guitar-remote tv-on).
+  icon: mdi:television
+  mode: single
+  sequence:
+  - action: shell_command.guitar_remote
+    data:
+      action: tv-on
+    response_variable: result
+  - if:
+    - condition: template
+      value_template: '{{ result.returncode != 0 }}'
+    then:
+    - stop: tv-on failed
+      error: true
+office_tv_hdmi1:
+  alias: Office TV to HDMI 1 (Pi)
+  description: 'Switches the office TV (TCL 75QM5K) to input HDMI 1, the Pi, over
+    ADB: starts the TV passthrough input com.tcl.tvinput/.TvPassThroughService/HW15
+    (hdmi_port=1 in dumpsys tv_input).'
+  icon: mdi:video-input-hdmi
+  mode: single
+  sequence:
+  - action: androidtv.adb_command
+    target:
+      entity_id: media_player.android_tv_192_168_77_200
+    data:
+      command: am start -a android.intent.action.VIEW -d content://android.media.tv/passthrough/com.tcl.tvinput%2F.TvPassThroughService%2FHW15

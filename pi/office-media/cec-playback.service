@@ -1,0 +1,10 @@
+[Unit]
+Description=Register the Pi as a CEC playback device on HDMI0 (office TV)
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/cec-ctl -d0 --playback --osd-name office-media
+
+[Install]
+WantedBy=default.target

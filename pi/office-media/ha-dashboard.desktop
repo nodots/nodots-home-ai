@@ -1,0 +1,6 @@
+[Desktop Entry]
+Type=Application
+Name=HA dashboard
+Comment=Opens the Home Assistant dashboard on the office TV at login
+Exec=chromium --ozone-platform=wayland --password-store=basic --start-maximized --new-window https://192.168.77.103/
+X-GNOME-Autostart-enabled=true

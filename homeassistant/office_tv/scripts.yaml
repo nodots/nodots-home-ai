@@ -49,3 +49,100 @@ office_tv_youtube:
       entity_id: remote.smart_tv_pro
     data:
       activity: '{{ url }}'
+
+office_tv_apple_tv_movie:
+  alias: Office TV Apple TV movie
+  description: Opens a movie in the Apple TV app on the office TV (TCL 75QM5K) over ADB and
+    presses Play/Continue when the movie page shows one (owned on the signed-in Apple ID).
+    Force-stops the app first so the page is not a stale copy, then checks the page every
+    5 s for up to 30 s. Stops with an error on 'How to Watch' (not owned) or when the page
+    never loads. Each ADB step stays under the androidtv integration's 9 s read timeout.
+  icon: mdi:apple
+  mode: single
+  fields:
+    movie:
+      name: Movie
+      description: tv.apple.com movie link, or its umc.cmc id
+      required: true
+      example: umc.cmc.2f7fxf8y3u7yidd1b24vm65hv
+      selector:
+        text: {}
+  variables:
+    link: '{{ movie if movie.startswith(''http'') else ''https://tv.apple.com/mx/movie/''
+      ~ movie }}'
+    tv: media_player.android_tv_192_168_77_200
+  sequence:
+  - action: androidtv.adb_command
+    target:
+      entity_id: '{{ tv }}'
+    data:
+      command: am force-stop com.apple.atve.androidtv.appletv; echo atv-start
+  - action: androidtv.adb_command
+    target:
+      entity_id: '{{ tv }}'
+    data:
+      command: am start -a android.intent.action.VIEW -d '{{ link }}' -p com.apple.atve.androidtv.appletv
+        >/dev/null; echo atv-wait
+  - repeat:
+      sequence:
+      - delay:
+          seconds: 5
+      - action: androidtv.adb_command
+        target:
+          entity_id: '{{ tv }}'
+        data:
+          command: uiautomator dump /sdcard/atv.xml >/dev/null; if grep -qE 'content-desc="[^"]*,
+            (Play|Continue)[,"]' /sdcard/atv.xml; then input keyevent 23; echo atv-play; elif
+            grep -q 'How to Watch' /sdcard/atv.xml; then echo atv-not-owned; else echo atv-wait;
+            fi
+      until:
+      - condition: template
+        value_template: '{{ state_attr(tv, ''adb_response'') != ''atv-wait'' or repeat.index
+          >= 6 }}'
+  - variables:
+      result: '{{ state_attr(tv, ''adb_response'') }}'
+  - if:
+    - condition: template
+      value_template: '{{ result != ''atv-play'' }}'
+    then:
+    - stop: '{{ ''Not owned on this Apple ID (How to Watch)'' if result == ''atv-not-owned''
+        else ''Apple TV movie page did not show Play/Continue: '' ~ result }}'
+      error: true
+
+office_movie_mode:
+  alias: Office movie mode
+  description: 'Sets the office up to watch a movie: pauses the office Music Assistant players,
+    turns off the office lamp, wakes the office TV (Android TV Remote) and opens the Apple
+    TV app over ADB. Does not switch the SMSL DO100 PRO input (no network control) or the
+    TV picture mode.'
+  icon: mdi:movie-open
+  mode: single
+  sequence:
+  - variables:
+      playing: '{{ [''media_player.office'', ''media_player.office_airplay''] | select(''is_state'',
+        ''playing'') | list }}'
+  - if:
+    - condition: template
+      value_template: '{{ playing | count > 0 }}'
+    then:
+    - action: media_player.media_pause
+      target:
+        entity_id: '{{ playing }}'
+  - action: switch.turn_off
+    target:
+      entity_id: switch.office_lamp
+  - action: remote.turn_on
+    target:
+      entity_id: remote.smart_tv_pro
+  - wait_template: '{{ is_state(''media_player.smart_tv_pro'', ''on'') or is_state(''media_player.smart_tv_pro'',
+      ''playing'') or is_state(''media_player.smart_tv_pro'', ''paused'') or is_state(''media_player.smart_tv_pro'',
+      ''idle'') }}'
+    timeout:
+      seconds: 30
+    continue_on_timeout: false
+  - action: androidtv.adb_command
+    target:
+      entity_id: media_player.android_tv_192_168_77_200
+    data:
+      command: monkey -p com.apple.atve.androidtv.appletv -c android.intent.category.LEANBACK_LAUNCHER
+        1 >/dev/null 2>&1; echo appletv-open

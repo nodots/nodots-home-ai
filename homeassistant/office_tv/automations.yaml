@@ -1,0 +1,15 @@
+- id: voice_office_movie_mode
+  alias: 'Voice: office movie mode'
+  description: 'Runs script.office_movie_mode: pauses the office players, turns off the office
+    lamp, wakes the office TV and opens the Apple TV app.'
+  triggers:
+  - trigger: conversation
+    command:
+    - '[(turn on|start|enable)] movie mode'
+    - '[let''s] watch a (movie|film) [in the office]'
+    - '[it''s] movie time'
+  conditions: []
+  actions:
+  - action: script.office_movie_mode
+  - set_conversation_response: Movie mode.
+  mode: single

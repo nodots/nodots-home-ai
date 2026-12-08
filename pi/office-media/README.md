@@ -67,3 +67,79 @@ certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n home-ai-caddy -i ~/caddy-root.cr
   directory.
 - `ha-dashboard.desktop` and the dark-mode settings were not tested across a
   reboot. `cec-playback.service` was.
+
+## Safety limiter
+
+The ADAMs run at 100 and the SMSL front panel at 99 (range 00–99; the DO100
+PRO has no fixed-output mode), so a full-scale signal into the SMSL would play
+at full power. Every office source plays into a limiter sink instead, set up
+2026-12-08.
+
+| File | Goes to | Purpose |
+|---|---|---|
+| `limiter/office-limiter.conf` | `~/.config/pipewire/filter-chain.conf.d/office-limiter.conf` | filter-chain sink `office_limiter` ("Office out (limited)"): x42 `dpl` true-peak limiter, ceiling −25 dBFS, unity gain below; its output targets the SMSL |
+| `limiter/51-smsl-not-fallback.conf` | `~/.config/wireplumber/wireplumber.conf.d/51-smsl-not-fallback.conf` | gives the SMSL session priority 100, so streams fall back to the XVF3800 (jack unconnected) when `office_limiter` is absent |
+
+```sh
+# dpl without root: extract it from the Debian package into ~/.lv2
+d=$(mktemp -d) && cd "$d" && apt-get download x42-plugins \
+  && dpkg-deb -x x42-plugins_*.deb x && mkdir -p ~/.lv2 \
+  && cp -r x/usr/lib/lv2/dpl.lv2 ~/.lv2/
+systemctl --user restart wireplumber filter-chain
+wpctl set-default office_limiter        # by name or by its id from wpctl status
+wpctl set-volume <SMSL id> 1.0
+```
+
+- Remove any `default.configured.audio.sink.N=alsa_output.usb-SMSL…` line from
+  `~/.local/state/wireplumber/default-nodes`. WirePlumber falls back to a sink
+  in that history before it looks at priority.
+- Sendspin (`--audio-device pipewire`) sets the default sink's volume from
+  Music Assistant, so the MA volume is now the `office_limiter` volume, applied
+  before the limiter. The SMSL sink stays at 1.0.
+- Measured with the SMSL muted: 1 kHz tones at −35/−25/−10/0 dBFS into
+  `office_limiter` reached the SMSL at −34.3/−24.8/−24.8/−24.7 dBFS.
+  Road Hawg at MA 0.3 peaked at −3.4 dBFS before a −31.4 dB volume, about
+  −35 dBFS at the DAC.
+- With filter-chain stopped, Shairport moved to the XVF3800 and nothing fed the
+  SMSL; it moved back when filter-chain started. A WirePlumber restart on its
+  own left `office_limiter` missing until filter-chain was restarted.
+- `guitarix-engine` links `gxweb_fx` to `office_limiter`, not to the SMSL.
+- The limiter caps peaks, not average level.
+
+## Voice satellite
+
+A reSpeaker XVF3800 (USB, 2 ch, 16 kHz) on the Pi is the office Assist
+satellite: wake word `okay_nabu` on the Pi (microWakeWord), speech to HA on the
+NUC, replies through `office_limiter`. HA Wyoming entry "Office satellite"
+(192.168.77.106:10700), area Office, pipeline Claude.
+
+| File | Goes to | Purpose |
+|---|---|---|
+| `voice-satellite/xvf-mic` | `~/.local/bin/xvf-mic` (mode 755) | records the XVF3800 in stereo and writes channel `XVF_CHANNEL` (default 0) as mono s16 |
+| `voice-satellite/wyoming-satellite.service` | `~/.config/systemd/user/` | wyoming-satellite on :10700, mic channel 1, replies via `pw-play --raw` to the default sink; log `~/.local/state/wyoming/satellite.log` |
+| `voice-satellite/wyoming-microwakeword.service` | `~/.config/systemd/user/` | wyoming-microwakeword on 127.0.0.1:10400; log `~/.local/state/wyoming/microwakeword.log` |
+| `voice-satellite/xvf-aec-reference.service` | `~/.config/systemd/user/` | `pw-loopback` from the SMSL monitor to the XVF3800's USB playback, the far-end reference for its echo cancellation |
+
+```sh
+python3 -m venv ~/.local/share/wyoming-microwakeword-venv
+~/.local/share/wyoming-microwakeword-venv/bin/pip install "git+https://github.com/rhasspy/wyoming-microwakeword"
+git clone --depth 1 --branch v1.4.1 https://github.com/rhasspy/wyoming-satellite ~/.local/share/wyoming-satellite-src
+python3 -m venv ~/.local/share/wyoming-satellite-venv
+~/.local/share/wyoming-satellite-venv/bin/pip install -e ~/.local/share/wyoming-satellite-src
+mkdir -p ~/.local/state/wyoming
+systemctl --user daemon-reload
+systemctl --user enable --now wyoming-microwakeword xvf-aec-reference wyoming-satellite
+```
+
+- Two venvs: wyoming-satellite and wyoming-microwakeword pin conflicting
+  `wyoming` versions.
+- wyoming-satellite 1.0.0 (PyPI) does not answer HA's ping; HA dropped it 5 s
+  after every connect. v1.4.1 does. `pip install git+…@v1.4.1` builds a package
+  without `wyoming_satellite.utils`, so it is installed editable from a clone.
+- `pw-play` needs `--raw` and `-` (stdin); given a file name with `--raw` it
+  drains at once, and without `--raw` it rejects stdin as an unknown format.
+- Channel 1: speech in a test peaked at 2000–4500 on channel 1 and 100–600 on
+  channel 0. The firmware's channel layout is not documented by Seeed.
+- The Voice PE uses the same wake word; both answer when both hear it.
+- openWakeWord was not used: `tflite-runtime` has no wheel for Python 3.13 on
+  aarch64.

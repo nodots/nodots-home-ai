@@ -39,6 +39,8 @@ CADDY_DROPIN = PI / "caddy-guitarix.conf"
 
 JAM = "alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
 SMSL = "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
+# The safety limiter sink in front of the SMSL (pi/office-media/limiter/office-limiter.conf).
+LIMITER = "office_limiter"
 
 
 def load_unit(path: Path) -> configparser.ConfigParser:
@@ -88,11 +90,12 @@ def test_engine_is_headless_with_rpc_and_autosave():
 def test_engine_links_by_node_name():
     text = ENGINE_SCRIPT.read_text()
     assert f'JAM="{JAM}"' in text
-    assert f'SMSL="{SMSL}"' in text
+    assert f'OUT="{LIMITER}"' in text
+    assert SMSL not in text, "linking to the SMSL directly would bypass the safety limiter"
     assert 'ensure_link "$JAM" gxweb_amp:in_0' in text
     assert "ensure_link gxweb_amp:out_0 gxweb_fx:in_0" in text
-    assert 'ensure_link gxweb_fx:out_0 "${SMSL}:playback_FL"' in text
-    assert 'ensure_link gxweb_fx:out_1 "${SMSL}:playback_FR"' in text
+    assert 'ensure_link gxweb_fx:out_0 "${OUT}:playback_FL"' in text
+    assert 'ensure_link gxweb_fx:out_1 "${OUT}:playback_FR"' in text
     assert not re.search(r"pw-link\s+\d", text), "numeric PipeWire IDs change across restarts"
 
 
@@ -141,8 +144,8 @@ exec sleep 1000
 EXPECTED_LINKS = [
     f"{JAM} gxweb_amp:in_0",
     "gxweb_amp:out_0 gxweb_fx:in_0",
-    f"gxweb_fx:out_0 {SMSL}:playback_FL",
-    f"gxweb_fx:out_1 {SMSL}:playback_FR",
+    f"gxweb_fx:out_0 {LIMITER}:playback_FL",
+    f"gxweb_fx:out_1 {LIMITER}:playback_FR",
 ]
 
 
@@ -156,7 +159,7 @@ def make_stubs(root: Path) -> dict:
         path.chmod(0o755)
     (root / "ports_o").write_text(f"{JAM}\ngxweb_amp:out_0\ngxweb_fx:out_0\ngxweb_fx:out_1\n")
     (root / "ports_i").write_text("\n".join(["gxweb_amp:in_0", "gxweb_fx:in_0",
-                                             f"{SMSL}:playback_FL", f"{SMSL}:playback_FR"]) + "\n")
+                                             f"{LIMITER}:playback_FL", f"{LIMITER}:playback_FR"]) + "\n")
     (root / "links").write_text("")
     env = dict(os.environ)
     env.update(PATH=f"{bin_dir}:{env['PATH']}", STUB=str(root), HOME=str(root),

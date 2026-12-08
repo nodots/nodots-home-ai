@@ -79,12 +79,15 @@ at full power. Every office source plays into a limiter sink instead, set up
 |---|---|---|
 | `limiter/office-limiter.conf` | `~/.config/pipewire/filter-chain.conf.d/office-limiter.conf` | filter-chain sink `office_limiter` ("Office out (limited)"): x42 `dpl` true-peak limiter, ceiling −25 dBFS, unity gain below; its output targets the SMSL |
 | `limiter/51-smsl-not-fallback.conf` | `~/.config/wireplumber/wireplumber.conf.d/51-smsl-not-fallback.conf` | gives the SMSL session priority 100, so streams fall back to the XVF3800 (jack unconnected) when `office_limiter` is absent |
+| `limiter/restart-with-wireplumber.conf` | `~/.config/systemd/user/filter-chain.service.d/restart-with-wireplumber.conf` | `PartOf=wireplumber.service`: a WirePlumber restart or stop takes filter-chain with it |
+| `limiter/uphold-filter-chain.conf` | `~/.config/systemd/user/wireplumber.service.d/uphold-filter-chain.conf` | `Upholds=filter-chain.service`: filter-chain is started whenever WirePlumber runs, and again if it stops |
 
 ```sh
 # dpl without root: extract it from the Debian package into ~/.lv2
 d=$(mktemp -d) && cd "$d" && apt-get download x42-plugins \
   && dpkg-deb -x x42-plugins_*.deb x && mkdir -p ~/.lv2 \
   && cp -r x/usr/lib/lv2/dpl.lv2 ~/.lv2/
+systemctl --user daemon-reload
 systemctl --user restart wireplumber filter-chain
 wpctl set-default office_limiter        # by name or by its id from wpctl status
 wpctl set-volume <SMSL id> 1.0
@@ -101,8 +104,12 @@ wpctl set-volume <SMSL id> 1.0
   Road Hawg at MA 0.3 peaked at −3.4 dBFS before a −31.4 dB volume, about
   −35 dBFS at the DAC.
 - With filter-chain stopped, Shairport moved to the XVF3800 and nothing fed the
-  SMSL; it moved back when filter-chain started. A WirePlumber restart on its
-  own left `office_limiter` missing until filter-chain was restarted.
+  SMSL; it moved back when filter-chain started.
+- A WirePlumber restart removes filter-chain's nodes while the filter-chain
+  process keeps running. With the two drop-ins (systemd 257), tested with the
+  SMSL muted: WirePlumber restart, stop then start, and `kill -s KILL` of
+  filter-chain each ended with `office_limiter` present, the default sink, and
+  the only feed into the SMSL.
 - `guitarix-engine` links `gxweb_fx` to `office_limiter`, not to the SMSL.
 - The limiter caps peaks, not average level.
 

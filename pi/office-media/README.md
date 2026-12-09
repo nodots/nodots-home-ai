@@ -215,6 +215,21 @@ Measured 2026-12-08, Radiohead at MA 0.3, SMSL panel 50:
 
 ### Result: the satellite does not work under music
 
+> **Hardware evaluation failure.** The reSpeaker XVF3800 was bought as the
+> office voice mic without checking it against this signal chain. The
+> mismatch was knowable before purchase: XMOS's public user guide states that
+> the echo canceller is mono (left channel only) and that a reference routed
+> to the speaker before the XVF3800 risks acausality, and echo cancellation
+> across two USB devices on separate clocks is a known failure (PipeWire
+> issue #2165). None of this was checked. The result was weeks of shipping, a
+> non-returnable device that cannot do its intended job, and days of tuning
+> that could not succeed.
+>
+> **Rule for future hardware:** before ordering, check the device against the
+> actual chain (clock domains, mono vs stereo, where the reference comes
+> from, sample rates, free ports, driver and firmware openness, known failure
+> reports) and write down the risks, with sources, before the purchase.
+
 At SMSL panel 75–99 (normal listening level) the wake word fails with music
 playing. The settings above do not fix it; measured 2026-12-08:
 

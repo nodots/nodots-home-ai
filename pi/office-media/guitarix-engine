@@ -15,7 +15,9 @@ fi
 ip link set lo up
 
 JAM="alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
-SMSL="alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
+# The office safety limiter sink (filter-chain, x42 dpl, ceiling -25 dBFS) in
+# front of the SMSL. Linking straight to the SMSL would bypass the limiter.
+OUT="office_limiter"
 
 wait_for_port() {
     local port="$1" direction="$2"
@@ -41,8 +43,8 @@ ensure_link() {
 ensure_links() {
     ensure_link "$JAM" gxweb_amp:in_0
     ensure_link gxweb_amp:out_0 gxweb_fx:in_0
-    ensure_link gxweb_fx:out_0 "${SMSL}:playback_FL"
-    ensure_link gxweb_fx:out_1 "${SMSL}:playback_FR"
+    ensure_link gxweb_fx:out_0 "${OUT}:playback_FL"
+    ensure_link gxweb_fx:out_1 "${OUT}:playback_FR"
 }
 
 # -N headless, -p RPC port, -J no auto-connect, -a auto-save state in server mode.

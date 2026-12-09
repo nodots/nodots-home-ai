@@ -1,0 +1,12 @@
+[Unit]
+Description=Wyoming microWakeWord (office satellite wake word)
+
+[Service]
+ExecStart=%h/.local/share/wyoming-microwakeword-venv/bin/python -m wyoming_microwakeword --uri tcp://127.0.0.1:10400 --debug
+Restart=always
+RestartSec=5
+StandardOutput=append:%h/.local/state/wyoming/microwakeword.log
+StandardError=append:%h/.local/state/wyoming/microwakeword.log
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,2 @@
+# reSpeaker XVF3800 (USB 2886:001a): control transfers from user kenr (group audio)
+SUBSYSTEM=="usb", ATTR{idVendor}=="2886", ATTR{idProduct}=="001a", MODE="0660", GROUP="audio"

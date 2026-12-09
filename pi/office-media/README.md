@@ -145,8 +145,69 @@ systemctl --user enable --now wyoming-microwakeword xvf-aec-reference wyoming-sa
   without `wyoming_satellite.utils`, so it is installed editable from a clone.
 - `pw-play` needs `--raw` and `-` (stdin); given a file name with `--raw` it
   drains at once, and without `--raw` it rejects stdin as an unknown format.
-- Channel 1: speech in a test peaked at 2000–4500 on channel 1 and 100–600 on
-  channel 0. The firmware's channel layout is not documented by Seeed.
+- Channel 1 is the XVF3800 ASR output (mux category 7, source 3: auto-select
+  beam after echo cancellation, without the post-processor's noise
+  suppression). Channel 0 is the processed beam (category 8), whose
+  post-processing suppressed the wake word.
 - The Voice PE uses the same wake word; both answer when both hear it.
 - openWakeWord was not used: `tflite-runtime` has no wheel for Python 3.13 on
   aarch64.
+
+### XVF3800 settings
+
+Firmware 2.0.6. Control from user kenr needs the udev rule; the tool is
+Seeed's `python_control/xvf_host.py` from
+https://github.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY.
+
+| File | Goes to | Purpose |
+|---|---|---|
+| `voice-satellite/99-respeaker-xvf3800.rules` | `/etc/udev/rules.d/` | USB 2886:001a mode 0660 group `audio`, so `xvf_host.py` runs without root |
+
+```sh
+sudo cp voice-satellite/99-respeaker-xvf3800.rules /etc/udev/rules.d/
+sudo udevadm control --reload && sudo udevadm trigger   # or replug the array
+mkdir -p ~/.local/share/xvf-control
+curl -sSLo ~/.local/share/xvf-control/xvf_host.py \
+  https://raw.githubusercontent.com/respeaker/reSpeaker_XVF3800_USB_4MIC_ARRAY/master/python_control/xvf_host.py
+python3 -m venv ~/.local/share/xvf-control/venv
+~/.local/share/xvf-control/venv/bin/pip install pyusb libusb-package numpy
+X="$HOME/.local/share/xvf-control/venv/bin/python $HOME/.local/share/xvf-control/xvf_host.py"
+
+# host side: reference path at 0 dB (XMOS user guide 2.5.3)
+amixer -c Array sset 'PCM',1 100%
+wpctl set-volume <XVF3800 sink id> 1.0
+sudo alsactl store Array
+
+# device side, then write to flash
+$X AUDIO_MGR_OP_L --values 8 0
+$X AUDIO_MGR_OP_R --values 7 3
+$X AEC_ASROUTONOFF --values 1
+$X AUDIO_MGR_REF_GAIN --values 20
+$X SAVE_CONFIGURATION --values 1
+```
+
+| Setting | Value | Default | Why |
+|---|---|---|---|
+| ALSA `PCM`,1 | 0 dB | −20 dB | firmware sets `AEC_FAR_EXTGAIN` from it; at −20 dB the reference reached the AEC 24 dB low |
+| XVF3800 sink volume | 1.0 | — | at 0.40 `PCM`,0 was −23 dB and `AEC_FAR_EXTGAIN` read −23 |
+| `AUDIO_MGR_OP_L` | 8 0 | 8 0 | processed beam, channel 0 |
+| `AUDIO_MGR_OP_R` | 7 3 | 0 0 | ASR output on channel 1, used by `xvf-mic` |
+| `AEC_ASROUTONOFF` | 1 | 0 | category 7 carries ASR beams, not per-mic AEC residuals |
+| `AUDIO_MGR_REF_GAIN` | 20 | 8 | white noise at −40 dBFS: mic peaks 750–1650 against a post-gain reference of 1575 at 8; XMOS wants mics ≥ 6 dB below the reference (user guide 4.2.2). At 20 the reference is 3940; the −25 dBFS limiter ceiling keeps it below clipping |
+| `AUDIO_MGR_MIC_GAIN` | 90 | 90 | unchanged |
+| `AUDIO_MGR_SYS_DELAY` | 12 | 12 | unchanged; echo arrives 5–9 samples after the reference (GCC-PHAT, all four mics), causal and under the 40-sample limit (user guide 4.2.4) |
+
+Measured 2026-12-08, Radiohead at MA 0.3, SMSL panel 50:
+
+- Before: the AEC filter had adapted to the 24 dB-low reference. Read back
+  over `SPECIAL_CMD_AEC_FILTER_*`, its frequency response averaged +8 to
+  +13 dB (XMOS limit: below 0 dB, user guide 4.2.5) and stayed frozen after
+  the gains changed. With the reference on, channel 1 rose to −1 dBFS; with
+  it off, −38 dBFS. Wake word failed under music.
+- `REBOOT` cleared the filter. After 30 s of music: response peak −5 dB,
+  mean −34 dB, first peak at sample 30; channel 1 fell from −39 to −47 dBFS
+  over 25 s (−41 with the reference off).
+- Wake word under music: 2 of 3 detected, both transcribed.
+- A filter that diverges again shows as channel 1 louder with the reference on
+  than off; `$X REBOOT --values 1` reloads the saved settings with a fresh
+  filter (restart `xvf-aec-reference` and `wyoming-satellite` after it).

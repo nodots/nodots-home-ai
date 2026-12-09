@@ -207,7 +207,40 @@ Measured 2026-12-08, Radiohead at MA 0.3, SMSL panel 50:
 - `REBOOT` cleared the filter. After 30 s of music: response peak −5 dB,
   mean −34 dB, first peak at sample 30; channel 1 fell from −39 to −47 dBFS
   over 25 s (−41 with the reference off).
-- Wake word under music: 2 of 3 detected, both transcribed.
+- Wake word under music at panel 50: 2 of 3 detected, both transcribed. At
+  panel 75–99 it fails; see below.
 - A filter that diverges again shows as channel 1 louder with the reference on
   than off; `$X REBOOT --values 1` reloads the saved settings with a fresh
   filter (restart `xvf-aec-reference` and `wyoming-satellite` after it).
+
+### Result: the satellite does not work under music
+
+At SMSL panel 75–99 (normal listening level) the wake word fails with music
+playing. The settings above do not fix it; measured 2026-12-08:
+
+- Echo at the mics is 9–11 dB above the post-gain reference at panel 99
+  (white noise, mic gain 90). Mic gain 12 brought the AEC filter under 0 dB,
+  but suppression on channel 1 stayed at 3.8–5.4 dB.
+- Reference-to-mic coherence under music is 0.1–0.7 below 1 kHz and 0.02–0.08
+  above 3 kHz; the most a linear canceller can remove is 1–5 dB.
+- Two causes:
+  - The XVF3800 cancels against the left channel only ("mono audio
+    processing pipeline … uses the left channel as the AEC reference",
+    XMOS user guide §2). The ADAMs play stereo, so content in the right
+    speaker is not in the reference.
+  - The SMSL and the XVF3800 run on separate USB clocks. The delay through
+    `pw-loopback` changes on each start and drifts within a run (+2 to −17
+    samples measured in 2 s windows); negative is acausal (user guide 4.2.4).
+- A mono (L+R) reference with `AUDIO_MGR_SYS_DELAY` −48 gave filter peaks at
+  samples 18–23 on all four mics and 6.4 dB suppression, against 3.8 dB for
+  the stereo loopback. Not enough for the wake word; not applied.
+- Rooting the XVF3800 does not help: the pipeline is mono by design and the
+  firmware source is under the XCORE VocalFusion licence.
+
+Echo cancellation needs the mics and the speaker output on one clock and a
+reference covering both speakers. The planned fix uses the Scarlett 18i16: a
+mic on its preamp, its coax S/PDIF out into the SMSL coax input (the SMSL then
+runs on the Scarlett clock), and PipeWire echo-cancel (WebRTC AEC3) with a
+stereo reference. The XVF3800 stays connected as the satellite for use with
+music off; its flash holds `AUDIO_MGR_REF_GAIN` 20, mic gain 90,
+`AUDIO_MGR_SYS_DELAY` 12.

@@ -70,6 +70,17 @@ certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n home-ai-caddy -i ~/caddy-root.cr
 - `ha-dashboard.desktop` and the dark-mode settings were not tested across a
   reboot. `cec-playback.service` was.
 
+## Real-time audio
+
+`kenr` must be in the `pipewire` group (`sudo usermod -aG pipewire kenr`, then
+reboot). `/etc/security/limits.d/` grants that group `rtprio 95`; without it
+every PipeWire data loop runs as an ordinary process. On 2026-12-11 that made
+the filter-chain process (`office_music`, `office_limiter`) drop samples under
+Chromium load: a 1 kHz test tone through the limiter showed 17 waveform jumps
+in 20 s (heard as clicks and dropouts), none sent to the SMSL directly. After
+the group change and a reboot the data loops ran SCHED_FIFO (83, 88) and the
+same test showed none, with the Guitarix UI open in Chromium.
+
 ## Safety limiter
 
 The ADAMs run at 100 and the SMSL front panel at 99 (range 00–99; the DO100
@@ -80,6 +91,7 @@ at full power. Every office source plays into a limiter sink instead, set up
 | File | Goes to | Purpose |
 |---|---|---|
 | `limiter/office-limiter.conf` | `~/.config/pipewire/filter-chain.conf.d/office-limiter.conf` | filter-chain sink `office_limiter` ("Office out (limited)"): x42 `dpl` true-peak limiter, ceiling −25 dBFS, unity gain below; its output targets the SMSL |
+| `limiter/office-music.conf` | `~/.config/pipewire/filter-chain.conf.d/office-music.conf` | filter-chain sink `office_music` ("Office music (-20 dB)"), the default sink (`wpctl set-default` on its id): Sendspin and AirPlay play into it, it takes 20 dB off and feeds `office_limiter`. Music had peaked near −6 dBFS at the limiter and lost ~19 dB to limiting (2026-12-11); after it, music peaked at −27.6 dBFS and passed unlimited |
 | `limiter/51-smsl-not-fallback.conf` | `~/.config/wireplumber/wireplumber.conf.d/51-smsl-not-fallback.conf` | gives the SMSL session priority 100, so streams fall back to the XVF3800 (jack unconnected) when `office_limiter` is absent |
 | `limiter/restart-with-wireplumber.conf` | `~/.config/systemd/user/filter-chain.service.d/restart-with-wireplumber.conf` | `PartOf=wireplumber.service`: a WirePlumber restart or stop takes filter-chain with it |
 | `limiter/uphold-filter-chain.conf` | `~/.config/systemd/user/wireplumber.service.d/uphold-filter-chain.conf` | `Upholds=filter-chain.service`: filter-chain is started whenever WirePlumber runs, and again if it stops |

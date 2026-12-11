@@ -36,6 +36,9 @@ JAM_SOURCE = "alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback"
 SCARLETT_SOURCE = "alsa_input.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo"
 MIXER = "office_instrument_in"
 LIMITER = "office_limiter"
+# Music trim sink (limiter/office-music.conf): Sendspin and AirPlay play into it,
+# and its output stream feeds LIMITER whether or not music is playing.
+MUSIC = "office_music"
 
 RATE = 48000
 BLOCK_S = 0.1
@@ -150,22 +153,28 @@ def node_id(dump: list[dict], name: str) -> int | None:
 
 
 def other_playback(dump: list[dict]) -> bool:
-    """True when a running playback stream feeds office_limiter."""
+    """True when a running playback stream feeds office_limiter or office_music.
+
+    office_music's own output stream into the limiter is not playback.
+    """
     nodes = _nodes(dump)
-    limiter = node_id(dump, LIMITER)
-    if limiter is None:
+    sinks = {i for i in (node_id(dump, LIMITER), node_id(dump, MUSIC)) if i is not None}
+    if not sinks:
         return False
     for o in dump:
         if o.get("type") != "PipeWire:Interface:Link":
             continue
         info = o.get("info") or {}
-        if info.get("input-node-id") != limiter:
+        if info.get("input-node-id") not in sinks:
             continue
         src = nodes.get(info.get("output-node-id"))
         if src is None:
             continue
         sinfo = src.get("info") or {}
-        if (sinfo.get("props") or {}).get("media.class") == "Stream/Output/Audio" and sinfo.get("state") == "running":
+        props = sinfo.get("props") or {}
+        if props.get("node.name") == f"{MUSIC}.output":
+            continue
+        if props.get("media.class") == "Stream/Output/Audio" and sinfo.get("state") == "running":
             return True
     return False
 

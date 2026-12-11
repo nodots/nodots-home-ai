@@ -39,6 +39,7 @@ LIMITER = "office_limiter"
 # Music trim sink (limiter/office-music.conf): Sendspin and AirPlay play into it,
 # and its output stream feeds LIMITER whether or not music is playing.
 MUSIC = "office_music"
+SMSL_SINK = "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
 
 RATE = 48000
 BLOCK_S = 0.1
@@ -179,6 +180,38 @@ def other_playback(dump: list[dict]) -> bool:
     return False
 
 
+def missing_limiter_links(dump: list[dict]) -> list[tuple[str, str]]:
+    """Port pairs to link when office_limiter.output is not linked to the SMSL.
+
+    WirePlumber relinks the lingering limiter output after a profile switch, but
+    not after the SMSL is unplugged and plugged into another USB port
+    (2026-12-11): the sink came back and the speakers stayed silent.
+    """
+    out_node = node_id(dump, f"{LIMITER}.output")
+    smsl = node_id(dump, SMSL_SINK)
+    if out_node is None or smsl is None:
+        return []
+    links = [o for o in dump if o.get("type") == "PipeWire:Interface:Link"
+             and (o.get("info") or {}).get("output-node-id") == out_node
+             and (o.get("info") or {}).get("input-node-id") == smsl]
+    if len(links) >= 2:
+        return []
+    return [(f"{LIMITER}.output:output_{ch}", f"{SMSL_SINK}:playback_{ch}") for ch in ("FL", "FR")]
+
+
+def link_command(pair: tuple[str, str]) -> list[str]:
+    return ["pw-link", pair[0], pair[1]]
+
+
+def relink_limiter(dump: list[dict]) -> None:
+    for pair in missing_limiter_links(dump):
+        result = subprocess.run(link_command(pair), capture_output=True, text=True)
+        if result.returncode == 0:
+            log(f"linked {pair[0]} -> {pair[1]}")
+        elif "File exists" not in result.stderr:
+            log(f"{pair[0]} -> {pair[1]} not linked: {result.stderr.strip()}")
+
+
 def parse_volume(text: str) -> float:
     match = re.search(r"Volume:\s*([0-9.]+)", text)
     if not match:
@@ -279,6 +312,7 @@ def main() -> int:
                 dump = pw_dump()
                 other = other_playback(dump)
                 hold_limiter_volume(dump)
+                relink_limiter(dump)
             except (subprocess.CalledProcessError, ValueError, json.JSONDecodeError) as err:
                 log(f"PipeWire state not read: {err}")
         (jam_db,) = jam.take()

@@ -289,3 +289,33 @@ def test_room_sound_at_minus_38_does_not_switch():
     s = agent.Selector()
     _, gains = run(s, 5, jam=-120.0, mic1=-39.7, mic2=-38.0)
     assert gains.jam == 1.0 and gains.mic1 == 0.0
+
+
+# --- limiter output relink -----------------------------------------------------
+
+UNLINKED = ROOT / "tests" / "fixtures" / "office-media" / "pw-dump-2026-12-11-limiter-unlinked.json"
+
+
+def test_missing_limiter_links_on_the_real_unplugged_state():
+    """Real pw-dump, 2026-12-11: the SMSL was moved to another USB port; WirePlumber
+    left office_limiter.output unlinked although the SMSL sink was back."""
+    dump = json.loads(UNLINKED.read_text())
+    assert agent.missing_limiter_links(dump) == [
+        ("office_limiter.output:output_FL", f"{agent.SMSL_SINK}:playback_FL"),
+        ("office_limiter.output:output_FR", f"{agent.SMSL_SINK}:playback_FR"),
+    ]
+
+
+def test_no_limiter_links_missing_when_linked():
+    """The 2026-12-08 dump has the limiter linked to the SMSL."""
+    assert agent.missing_limiter_links(json.loads(FIXTURE.read_text())) == []
+
+
+def test_no_limiter_links_while_the_smsl_is_absent():
+    dump = [o for o in json.loads(UNLINKED.read_text())
+            if (((o.get("info") or {}).get("props") or {}).get("node.name") != agent.SMSL_SINK)]
+    assert agent.missing_limiter_links(dump) == []
+
+
+def test_link_command_names_both_ports():
+    assert agent.link_command(("a:out", "b:in")) == ["pw-link", "a:out", "b:in"]

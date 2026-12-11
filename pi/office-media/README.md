@@ -132,6 +132,11 @@ wpctl set-volume <SMSL id> 1.0
   SMSL muted: WirePlumber restart, stop then start, and `kill -s KILL` of
   filter-chain each ended with `office_limiter` present, the default sink, and
   the only feed into the SMSL.
+- WirePlumber does not relink after the SMSL is unplugged and plugged into
+  another USB port (2026-12-11: sink back, limiter output left unlinked, no
+  sound). `office_input_agent.py` checks every 2 s and links
+  `office_limiter.output` to the SMSL when the SMSL is present and unlinked;
+  tested by unlinking by hand: relinked 1.5 s later.
 - `guitarix-engine` links `gxweb_fx` to `office_limiter`, not to the SMSL.
 - Measured 2026-12-08 after the change: a 440 Hz tone at −30 dBFS into
   `office_limiter` reached the SMSL at −29.1 dBFS (−60.8 dBFS before, at

@@ -11,9 +11,11 @@ CEC: every send from the Pi times out there.
 
 | File | Goes to | Purpose |
 |---|---|---|
-| `guitar-remote` | `~/bin/guitar-remote` (mode 755) | forced command for Home Assistant's SSH key; `tv-on` wakes the TV over HDMI-CEC and switches it to HDMI 1 |
+| `guitar-remote` | `~/bin/guitar-remote` (mode 755) | forced command for Home Assistant's SSH key; `tv-on` wakes the TV over HDMI-CEC and switches it to HDMI 1; `gx <words>` runs `gx`; `guitarix-start` and `guitarix-stop` start and stop the engine and web UI services |
+| `gx.py` | `~/bin/gx` (mode 755) | Guitarix voice commands over the engine's JSON-RPC socket: `preset [NAME]`, `next`, `previous`, `play`, `mute`, `bypass`, `tuner on/off`; HA automation `voice_guitarix` (in `~/home-ai/homeassistant/automations.yaml` on the NUC, not in this repo) calls it through `guitar-remote` |
 | `cec-playback.service` | `~/.config/systemd/user/cec-playback.service` | registers the Pi as CEC playback device `office-media` on HDMI0 at boot |
 | `ha-dashboard.desktop` | `~/.config/autostart/ha-dashboard.desktop` | opens Chromium in kiosk mode (fullscreen, no tabs, address bar or panel) on the HA dashboard at desktop login; Alt+F4 or `pkill -x chromium` closes it |
+| `kanshi.config` | `~/.config/kanshi/config` | TV output `HDMI-A-1` at 3840x2160, scale 2 (desktop laid out at 1920x1080); kanshi applies it at login, `kill -HUP $(pgrep -x kanshi)` reloads it |
 | `labwc-rc.xml` | `~/.config/labwc/rc.xml` | `/etc/xdg/labwc/rc.xml` with the window theme set to `PiXonyx` (dark) |
 | `desktop-items.conf` | `~/.config/pcmanfm/default/desktop-items-0.conf` and `desktop-items-HDMI-A-1.conf` | `/etc/xdg/pcmanfm/default/desktop-items-0.conf` with the wallpaper set to `RPiSystem_dark.png` |
 
@@ -96,9 +98,17 @@ wpctl set-volume <SMSL id> 1.0
 - Remove any `default.configured.audio.sink.N=alsa_output.usb-SMSL…` line from
   `~/.local/state/wireplumber/default-nodes`. WirePlumber falls back to a sink
   in that history before it looks at priority.
-- Sendspin (`--audio-device pipewire`) sets the default sink's volume from
-  Music Assistant, so the MA volume is now the `office_limiter` volume, applied
-  before the limiter. The SMSL sink stays at 1.0.
+- Sendspin runs with `--hardware-volume false`: the MA volume scales only
+  Sendspin's own stream. With hardware volume it set the default sink's
+  volume, which is `office_limiter`; on 2026-12-08 that left the limiter at
+  0.30 (−31 dB) for every source, Guitarix and AirPlay included.
+  `office_input_agent.py` holds the `office_limiter` volume at 1.0. The SMSL
+  sink stays at 1.0.
+- The limiter's output stream has `node.dont-fallback` and `node.linger`, not
+  `node.dont-reconnect`. When the SMSL leaves PipeWire (DAC on another input)
+  the stream waits unlinked, and WirePlumber links it again when the SMSL
+  returns. Tested 2026-12-08 with `wpctl set-profile <SMSL device> 0`, then
+  `1`: no link while off, both channels relinked on return.
 - Measured with the SMSL muted: 1 kHz tones at −35/−25/−10/0 dBFS into
   `office_limiter` reached the SMSL at −34.3/−24.8/−24.8/−24.7 dBFS.
   Road Hawg at MA 0.3 peaked at −3.4 dBFS before a −31.4 dB volume, about
@@ -111,7 +121,49 @@ wpctl set-volume <SMSL id> 1.0
   filter-chain each ended with `office_limiter` present, the default sink, and
   the only feed into the SMSL.
 - `guitarix-engine` links `gxweb_fx` to `office_limiter`, not to the SMSL.
+- Measured 2026-12-08 after the change: a 440 Hz tone at −30 dBFS into
+  `office_limiter` reached the SMSL at −29.1 dBFS (−60.8 dBFS before, at
+  volume 0.30).
 - The limiter caps peaks, not average level.
+
+## Instrument input
+
+Guitarix takes its input from a mixer, not from the JAM directly: the JAM (an
+electric guitar) and Scarlett 2i2 inputs 1 and 2 (two condenser mics on an
+acoustic) feed it, and an agent decides which one is heard.
+
+| File | Goes to | Purpose |
+|---|---|---|
+| `input/office-instrument-in.conf` | `~/.config/pipewire/filter-chain.conf.d/` | filter-chain mixer `office_instrument_in` (a stream, not a sink): In 1 JAM, In 2/3 Scarlett, one mono output; starts with the JAM at unity and the mics off |
+| `input/office_input_agent.py` | `~/.local/share/office-input/` | meters the three inputs and sets the mixer gains; holds `office_limiter` at volume 1.0 |
+| `input/office-input-agent.service` | `~/.config/systemd/user/` | runs the agent |
+
+`guitarix-engine` links the three inputs to the mixer and the mixer to
+`gxweb_amp:in_0`.
+
+The agent's rules:
+
+- The JAM is heard whenever it is played (block peak above −50 dBFS), since
+  the mics also hear the speakers playing it.
+- The mics take over when they peak above −30 dBFS, the JAM has been idle for
+  10 s, and no other stream (AirPlay, Sendspin) is running into
+  `office_limiter`. They drop out as soon as one starts: the mics would feed
+  the music back through Guitarix.
+- With nothing played, the last choice stays.
+- Gain moves toward a −12 dBFS peak at Guitarix's input, within −12..+12 dB:
+  down at 10 dB/s, up at 1 dB/s, held through silence. The two mics share one
+  gain at half each, so their sum peaks near the target.
+- The speaker feed stays capped by `office_limiter` at −25 dBFS.
+
+```sh
+systemctl --user restart filter-chain guitarix-engine
+systemctl --user enable --now office-input-agent
+systemctl --user status office-input-agent    # selection changes are logged
+```
+
+Known gaps: the coach (`coach/`) still listens to the JAM only. Feedback
+between the mics and the speakers is not detected; turn the SMSL down when
+playing the acoustic near the speakers.
 
 ## Voice satellite
 

@@ -18,13 +18,13 @@ SMSL = "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
 
 
 def playback_props() -> str:
-    match = re.search(r"playback\.props\s*=\s*\{(.*?)\}", CONF.read_text(), re.S)
+    match = re.search(r"playback\.props\s*=\s*\{(.*?)\}", CONF.read_text(), re.DOTALL)
     assert match, "no playback.props block"
     return match.group(1)
 
 
 def prop(name: str) -> str | None:
-    match = re.search(rf"^\s*{re.escape(name)}\s*=\s*(\S+)", playback_props(), re.M)
+    match = re.search(rf"^\s*{re.escape(name)}\s*=\s*(\S+)", playback_props(), re.MULTILINE)
     return match.group(1).strip('"') if match else None
 
 

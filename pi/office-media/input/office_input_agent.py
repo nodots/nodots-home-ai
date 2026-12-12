@@ -205,7 +205,7 @@ def link_command(pair: tuple[str, str]) -> list[str]:
 
 def relink_limiter(dump: list[dict]) -> None:
     for pair in missing_limiter_links(dump):
-        result = subprocess.run(link_command(pair), capture_output=True, text=True)
+        result = subprocess.run(link_command(pair), capture_output=True, text=True, check=False)
         if result.returncode == 0:
             log(f"linked {pair[0]} -> {pair[1]}")
         elif "File exists" not in result.stderr:
@@ -323,7 +323,7 @@ def main() -> int:
             log(f"input {before} -> {selector.selected} (jam {jam_db:.1f}, mics {mic1_db:.1f}/{mic2_db:.1f} dBFS,"
                 f" other playback {other})")
         if applied is None or gains_differ(gains, applied):
-            result = subprocess.run(mixer_command(gains), capture_output=True, text=True)
+            result = subprocess.run(mixer_command(gains), capture_output=True, text=True, check=False)
             if result.returncode == 0:
                 applied = gains
             else:

@@ -28,7 +28,7 @@ AGENT_UNIT = INPUT / "office-input-agent.service"
 FIXTURE = ROOT / "tests" / "fixtures" / "office-media" / "pw-dump-2026-12-08.json"
 
 sys.path.insert(0, str(INPUT))
-import office_input_agent as agent  # noqa: E402
+import office_input_agent as agent
 
 SILENT = -90.0
 
@@ -41,7 +41,7 @@ def run(selector, seconds, jam=SILENT, mic1=SILENT, mic2=SILENT, other=False, st
     """Feed 100 ms blocks for `seconds`; return (end time, last gains)."""
     gains = None
     t = start
-    for _ in range(int(round(seconds * 10))):
+    for _ in range(round(seconds * 10)):
         t += 0.1
         gains = selector.update(t, jam, mic1, mic2, other)
     return t, gains

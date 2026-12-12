@@ -17,17 +17,17 @@ ROOT = Path(__file__).resolve().parent.parent
 CONF = ROOT / "pi" / "office-media" / "limiter" / "office-music.conf"
 FIXTURE = ROOT / "tests" / "fixtures" / "office-media" / "pw-dump-2026-12-08.json"
 sys.path.insert(0, str(ROOT / "pi" / "office-media" / "input"))
-import office_input_agent as agent  # noqa: E402
+import office_input_agent as agent
 
 
 def block(name: str) -> str:
-    match = re.search(rf"{name}\s*=\s*\{{(.*?)\}}", CONF.read_text(), re.S)
+    match = re.search(rf"{name}\s*=\s*\{{(.*?)\}}", CONF.read_text(), re.DOTALL)
     assert match, f"no {name} block"
     return match.group(1)
 
 
 def prop(text: str, name: str) -> str | None:
-    match = re.search(rf"^\s*{re.escape(name)}\s*=\s*(\S+)", text, re.M)
+    match = re.search(rf"^\s*{re.escape(name)}\s*=\s*(\S+)", text, re.MULTILINE)
     return match.group(1).strip('"') if match else None
 
 

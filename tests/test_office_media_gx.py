@@ -81,7 +81,7 @@ def engine():
 def gx(engine: FakeEngine, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(
         [sys.executable, str(GX), "--socket", str(engine.path), *args],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=10, check=False,
     )
 
 
@@ -161,7 +161,7 @@ def test_bad_usage_is_refused(engine, args):
 def test_engine_down_is_an_error(tmp_path):
     r = subprocess.run(
         [sys.executable, str(GX), "--socket", str(tmp_path / "missing.sock"), "preset"],
-        capture_output=True, text=True, timeout=10,
+        capture_output=True, text=True, timeout=10, check=False,
     )
     assert r.returncode == 1
     assert "not running" in r.stderr

@@ -22,7 +22,7 @@ def run_tv_on(tmp_path: Path) -> tuple[subprocess.CompletedProcess, list[str]]:
     stub.write_text(f'#!/bin/bash\necho "$*" >> "{log}"\necho "Sequence: 1"\n')
     stub.chmod(0o755)
     env = {**os.environ, "HOME": str(tmp_path), "SSH_ORIGINAL_COMMAND": "tv-on"}
-    result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
     return result, log.read_text().splitlines()
 
 
@@ -50,7 +50,7 @@ def run_remote(tmp_path: Path, command: str) -> tuple[subprocess.CompletedProces
                         'exit 0\n')
         stub.chmod(0o755)
     env = {**os.environ, "HOME": str(tmp_path), "SSH_ORIGINAL_COMMAND": command}
-    result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
+    result = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True, check=False)
     calls = log.read_text().splitlines() if log.exists() else []
     return result, calls
 

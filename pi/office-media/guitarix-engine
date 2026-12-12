@@ -15,6 +15,11 @@ fi
 ip link set lo up
 
 JAM="alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
+SCARLETT="alsa_input.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo"
+# The instrument input mixer (filter-chain, input/office-instrument-in.conf):
+# JAM, Scarlett input 1 and 2 in, one mono out. office_input_agent sets which
+# input is heard and at what gain.
+MIXER="office_instrument_in"
 # The office safety limiter sink (filter-chain, x42 dpl, ceiling -25 dBFS) in
 # front of the SMSL. Linking straight to the SMSL would bypass the limiter.
 OUT="office_limiter"
@@ -41,7 +46,10 @@ ensure_link() {
 }
 
 ensure_links() {
-    ensure_link "$JAM" gxweb_amp:in_0
+    ensure_link "$JAM" "${MIXER}:input_AUX0"
+    ensure_link "${SCARLETT}:capture_FL" "${MIXER}:input_AUX1"
+    ensure_link "${SCARLETT}:capture_FR" "${MIXER}:input_AUX2"
+    ensure_link "${MIXER}.output:output_MONO" gxweb_amp:in_0
     ensure_link gxweb_amp:out_0 gxweb_fx:in_0
     ensure_link gxweb_fx:out_0 "${OUT}:playback_FL"
     ensure_link gxweb_fx:out_1 "${OUT}:playback_FR"

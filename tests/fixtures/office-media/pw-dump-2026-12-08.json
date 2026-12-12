@@ -1,0 +1,427 @@
+[
+ {
+  "id": 30,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "idle",
+   "props": {
+    "node.name": "Dummy-Driver"
+   }
+  }
+ },
+ {
+  "id": 31,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "Freewheel-Driver"
+   }
+  }
+ },
+ {
+  "id": 56,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "office_limiter",
+    "media.class": "Audio/Sink"
+   }
+  }
+ },
+ {
+  "id": 57,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "office_limiter.output",
+    "media.class": "Stream/Output/Audio"
+   }
+  }
+ },
+ {
+  "id": 58,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "Midi-Bridge",
+    "media.class": "Midi/Bridge"
+   }
+  }
+ },
+ {
+  "id": 62,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "bluez_midi.server",
+    "media.class": "Midi/Bridge"
+   }
+  }
+ },
+ {
+  "id": 65,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "gxweb_amp"
+   }
+  }
+ },
+ {
+  "id": 67,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "gxweb_fx"
+   }
+  }
+ },
+ {
+  "id": 97,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 65,
+   "output-port-id": 70,
+   "input-node-id": 67,
+   "input-port-id": 72,
+   "state": "active"
+  }
+ },
+ {
+  "id": 98,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 67,
+   "output-port-id": 73,
+   "input-node-id": 56,
+   "input-port-id": 75,
+   "state": "active"
+  }
+ },
+ {
+  "id": 99,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 67,
+   "output-port-id": 74,
+   "input-node-id": 56,
+   "input-port-id": 77,
+   "state": "active"
+  }
+ },
+ {
+  "id": 125,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "pw-record",
+    "media.class": "Stream/Input/Audio"
+   }
+  }
+ },
+ {
+  "id": 127,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "pw-record",
+    "media.class": "Stream/Input/Audio"
+   }
+  }
+ },
+ {
+  "id": 138,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback",
+    "media.class": "Audio/Source"
+   }
+  }
+ },
+ {
+  "id": 141,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 138,
+   "output-port-id": 139,
+   "input-node-id": 65,
+   "input-port-id": 68,
+   "state": "active"
+  }
+ },
+ {
+  "id": 148,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "Shairport Sync",
+    "media.class": "Stream/Output/Audio"
+   }
+  }
+ },
+ {
+  "id": 162,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 148,
+   "output-port-id": 160,
+   "input-node-id": 56,
+   "input-port-id": 75,
+   "state": "init"
+  }
+ },
+ {
+  "id": 163,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 148,
+   "output-port-id": 161,
+   "input-node-id": 56,
+   "input-port-id": 77,
+   "state": "init"
+  }
+ },
+ {
+  "id": 136,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 56,
+   "output-port-id": 76,
+   "input-node-id": 127,
+   "input-port-id": 131,
+   "state": "active"
+  }
+ },
+ {
+  "id": 135,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 56,
+   "output-port-id": 78,
+   "input-node-id": 127,
+   "input-port-id": 133,
+   "state": "active"
+  }
+ },
+ {
+  "id": 113,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "alsa_output.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_114993701264200781-00.analog-stereo",
+    "media.class": "Audio/Sink"
+   }
+  }
+ },
+ {
+  "id": 168,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "alsa_input.usb-Seeed_Studio_reSpeaker_XVF3800_4-Mic_Array_114993701264200781-00.analog-stereo",
+    "media.class": "Audio/Source"
+   }
+  }
+ },
+ {
+  "id": 130,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 168,
+   "output-port-id": 151,
+   "input-node-id": 125,
+   "input-port-id": 49,
+   "state": "active"
+  }
+ },
+ {
+  "id": 170,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 168,
+   "output-port-id": 145,
+   "input-node-id": 125,
+   "input-port-id": 44,
+   "state": "active"
+  }
+ },
+ {
+  "id": 164,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "output.xvf-aec-reference",
+    "media.class": "Stream/Output/Audio"
+   }
+  }
+ },
+ {
+  "id": 154,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "input.xvf-aec-reference",
+    "media.class": "Stream/Input/Audio"
+   }
+  }
+ },
+ {
+  "id": 159,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 164,
+   "output-port-id": 105,
+   "input-node-id": 113,
+   "input-port-id": 108,
+   "state": "active"
+  }
+ },
+ {
+  "id": 152,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 164,
+   "output-port-id": 54,
+   "input-node-id": 113,
+   "input-port-id": 51,
+   "state": "active"
+  }
+ },
+ {
+  "id": 118,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "pw-record",
+    "media.class": "Stream/Input/Audio"
+   }
+  }
+ },
+ {
+  "id": 117,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 168,
+   "output-port-id": 151,
+   "input-node-id": 118,
+   "input-port-id": 149,
+   "state": "active"
+  }
+ },
+ {
+  "id": 116,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 168,
+   "output-port-id": 145,
+   "input-node-id": 118,
+   "input-port-id": 119,
+   "state": "active"
+  }
+ },
+ {
+  "id": 38,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "alsa_output.platform-107c701400.hdmi.hdmi-stereo",
+    "media.class": "Audio/Sink"
+   }
+  }
+ },
+ {
+  "id": 102,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "suspended",
+   "props": {
+    "node.name": "alsa_output.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo",
+    "media.class": "Audio/Sink"
+   }
+  }
+ },
+ {
+  "id": 156,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "alsa_input.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo",
+    "media.class": "Audio/Source"
+   }
+  }
+ },
+ {
+  "id": 112,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 156,
+   "output-port-id": 122,
+   "input-node-id": 65,
+   "input-port-id": 68,
+   "state": "active"
+  }
+ },
+ {
+  "id": 175,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 156,
+   "output-port-id": 34,
+   "input-node-id": 65,
+   "input-port-id": 68,
+   "state": "active"
+  }
+ },
+ {
+  "id": 53,
+  "type": "PipeWire:Interface:Node",
+  "info": {
+   "state": "running",
+   "props": {
+    "node.name": "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo",
+    "media.class": "Audio/Sink"
+   }
+  }
+ },
+ {
+  "id": 172,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 57,
+   "output-port-id": 120,
+   "input-node-id": 53,
+   "input-port-id": 144,
+   "state": "active"
+  }
+ },
+ {
+  "id": 115,
+  "type": "PipeWire:Interface:Link",
+  "info": {
+   "output-node-id": 57,
+   "output-port-id": 121,
+   "input-node-id": 53,
+   "input-port-id": 167,
+   "state": "active"
+  }
+ }
+]

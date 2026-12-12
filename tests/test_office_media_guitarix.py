@@ -41,6 +41,9 @@ JAM = "alsa_input.usb-Apogee_Electronics_JAM_96k-00.mono-fallback:capture_MONO"
 SMSL = "alsa_output.usb-SMSL_SMSL_USB_AUDIO-00.analog-stereo"
 # The safety limiter sink in front of the SMSL (pi/office-media/limiter/office-limiter.conf).
 LIMITER = "office_limiter"
+SCARLETT = "alsa_input.usb-Focusrite_Scarlett_2i2_USB-00.analog-stereo"
+# The instrument input mixer (pi/office-media/input/office-instrument-in.conf).
+MIXER = "office_instrument_in"
 
 
 def load_unit(path: Path) -> configparser.ConfigParser:
@@ -92,7 +95,13 @@ def test_engine_links_by_node_name():
     assert f'JAM="{JAM}"' in text
     assert f'OUT="{LIMITER}"' in text
     assert SMSL not in text, "linking to the SMSL directly would bypass the safety limiter"
-    assert 'ensure_link "$JAM" gxweb_amp:in_0' in text
+    assert f'SCARLETT="{SCARLETT}"' in text
+    assert f'MIXER="{MIXER}"' in text
+    assert 'ensure_link "$JAM" "${MIXER}:input_AUX0"' in text
+    assert 'ensure_link "${SCARLETT}:capture_FL" "${MIXER}:input_AUX1"' in text
+    assert 'ensure_link "${SCARLETT}:capture_FR" "${MIXER}:input_AUX2"' in text
+    assert 'ensure_link "${MIXER}.output:output_MONO" gxweb_amp:in_0' in text
+    assert 'ensure_link "$JAM" gxweb_amp:in_0' not in text, "inputs reach Guitarix only through the mixer"
     assert "ensure_link gxweb_amp:out_0 gxweb_fx:in_0" in text
     assert 'ensure_link gxweb_fx:out_0 "${OUT}:playback_FL"' in text
     assert 'ensure_link gxweb_fx:out_1 "${OUT}:playback_FR"' in text
@@ -142,7 +151,10 @@ exec sleep 1000
 """
 
 EXPECTED_LINKS = [
-    f"{JAM} gxweb_amp:in_0",
+    f"{JAM} {MIXER}:input_AUX0",
+    f"{SCARLETT}:capture_FL {MIXER}:input_AUX1",
+    f"{SCARLETT}:capture_FR {MIXER}:input_AUX2",
+    f"{MIXER}.output:output_MONO gxweb_amp:in_0",
     "gxweb_amp:out_0 gxweb_fx:in_0",
     f"gxweb_fx:out_0 {LIMITER}:playback_FL",
     f"gxweb_fx:out_1 {LIMITER}:playback_FR",
@@ -157,8 +169,11 @@ def make_stubs(root: Path) -> dict:
         path = bin_dir / name
         path.write_text(body)
         path.chmod(0o755)
-    (root / "ports_o").write_text(f"{JAM}\ngxweb_amp:out_0\ngxweb_fx:out_0\ngxweb_fx:out_1\n")
-    (root / "ports_i").write_text("\n".join(["gxweb_amp:in_0", "gxweb_fx:in_0",
+    (root / "ports_o").write_text("\n".join([JAM, f"{SCARLETT}:capture_FL", f"{SCARLETT}:capture_FR",
+                                             f"{MIXER}.output:output_MONO",
+                                             "gxweb_amp:out_0", "gxweb_fx:out_0", "gxweb_fx:out_1"]) + "\n")
+    (root / "ports_i").write_text("\n".join([f"{MIXER}:input_AUX0", f"{MIXER}:input_AUX1", f"{MIXER}:input_AUX2",
+                                             "gxweb_amp:in_0", "gxweb_fx:in_0",
                                              f"{LIMITER}:playback_FL", f"{LIMITER}:playback_FR"]) + "\n")
     (root / "links").write_text("")
     env = dict(os.environ)
@@ -208,11 +223,11 @@ def test_engine_script_relinks_a_dropped_link(tmp_path):
     env = make_stubs(tmp_path)
     proc = run_engine_script(env)
     try:
-        assert wait_until(lambda: len(links(tmp_path)) == 4, 10)
+        assert wait_until(lambda: len(links(tmp_path)) == len(EXPECTED_LINKS), 10)
         kept = [l for l in links(tmp_path) if not l.startswith(JAM)]
         (tmp_path / "links").write_text("\n".join(kept) + "\n")
-        assert wait_until(lambda: f"{JAM} gxweb_amp:in_0" in links(tmp_path), 5), "JAM link not restored"
-        assert len(links(tmp_path)) == 4
+        assert wait_until(lambda: f"{JAM} {MIXER}:input_AUX0" in links(tmp_path), 5), "JAM link not restored"
+        assert len(links(tmp_path)) == len(EXPECTED_LINKS)
     finally:
         stop(proc)
 

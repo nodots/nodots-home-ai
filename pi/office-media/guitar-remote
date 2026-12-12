@@ -1,6 +1,7 @@
 #!/bin/bash
 # Forced command for Home Assistant's SSH key (authorized_keys command=).
-# Accepts only: start | stop | status | play | stopplay | tv-on
+# Accepts only: start | stop | status | play | stopplay | tv-on | laptop-show | laptop-stop
+#               | gx <words> | guitarix-start | guitarix-stop
 set -uo pipefail
 export PATH="$HOME/bin:/usr/local/bin:/usr/bin:/bin"
 
@@ -22,11 +23,31 @@ case "${SSH_ORIGINAL_COMMAND:-}" in
         echo "stopped" ;;
     tv-on)
         # HDMI-CEC on HDMI0 (TV input HDMI 1): wake the TV, switch it to the Pi.
-        out=$(cec-ctl -d0 --to 0 --image-view-on 2>&1; cec-ctl -d0 --to 0 --active-source phys-addr=1.0.0.0 2>&1)
+        # Active Source is a broadcast; sent to the TV alone (--to 0) the TCL ignored it.
+        out=$(cec-ctl -d0 --to 0 --image-view-on 2>&1; cec-ctl -d0 --to 15 --active-source phys-addr=1.0.0.0 2>&1)
         if grep -q "Tx, " <<<"$out"; then
             echo "guitar-remote: tv-on failed" >&2; echo "$out" >&2; exit 1
         fi
         echo "tv on" ;;
+    laptop-show)
+        # Laptop screen over RDP, full screen on HDMI 1 (laptop-view.service).
+        systemctl --user restart laptop-view.service ;;
+    laptop-stop)
+        systemctl --user stop laptop-view.service ;;
+    gx\ *)
+        # Guitarix voice commands (~/bin/gx). The words come from speech, so only
+        # letters, digits, spaces, apostrophes, periods, commas and hyphens pass;
+        # they are split on spaces and never reach a shell.
+        words="${SSH_ORIGINAL_COMMAND#gx }"
+        if [[ ! "$words" =~ ^[[:alnum:]\ .,\'-]+$ ]]; then
+            echo "guitar-remote: refused '${SSH_ORIGINAL_COMMAND}'" >&2; exit 2
+        fi
+        read -ra args <<<"$words"
+        exec gx "${args[@]}" ;;
+    guitarix-start|guitarix-stop)
+        verb="${SSH_ORIGINAL_COMMAND#guitarix-}"
+        systemctl --user "$verb" guitarix-engine.service guitarix-webui.service || exit 1
+        if [ "$verb" = start ]; then echo "guitarix started"; else echo "guitarix stopped"; fi ;;
     *)
         echo "guitar-remote: refused '${SSH_ORIGINAL_COMMAND:-}'" >&2
         exit 2 ;;

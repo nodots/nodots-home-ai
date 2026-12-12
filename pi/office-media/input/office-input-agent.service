@@ -1,0 +1,13 @@
+[Unit]
+Description=Instrument input agent: routes the played input to Guitarix, sets its gain (office-media)
+After=pipewire.service wireplumber.service filter-chain.service guitarix-engine.service
+Wants=pipewire.service wireplumber.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -u %h/.local/share/office-input/office_input_agent.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

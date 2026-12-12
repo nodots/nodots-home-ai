@@ -50,3 +50,11 @@ def test_unit_is_a_restarting_user_service():
     unit = load_unit()
     assert unit["Service"]["Restart"] == "on-failure"
     assert unit["Install"]["WantedBy"] == "default.target"
+
+
+def test_unit_uses_software_volume():
+    """With hardware volume, Sendspin sets the default sink's volume, which is
+    office_limiter: on 2026-12-08 it left the limiter at 0.30 (-31 dB) for
+    every source, Guitarix and AirPlay included. Software volume scales only
+    Sendspin's own stream."""
+    assert option(exec_args(), "--hardware-volume") == "false"

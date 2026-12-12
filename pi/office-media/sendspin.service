@@ -4,7 +4,7 @@ After=pipewire.service pipewire-pulse.service wireplumber.service network-online
 Wants=pipewire.service wireplumber.service
 
 [Service]
-ExecStart=%h/.local/share/sendspin-venv/bin/sendspin daemon --name "Office" --audio-device pipewire
+ExecStart=%h/.local/share/sendspin-venv/bin/sendspin daemon --name "Office" --audio-device pipewire --hardware-volume false
 Restart=on-failure
 RestartSec=5
 

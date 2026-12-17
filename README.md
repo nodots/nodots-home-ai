@@ -293,7 +293,7 @@ Rooms are bathroom, office, sala (or living room) and downstairs. The `Claude` p
 
 ### Guitarix (guitar amp)
 
-An electric guitar plugs into an Apogee JAM 96k on the Pi. Guitarix 0.46.0 (Debian package) processes it and plays through the SMSL DAC, beside Sendspin and AirPlay. Its web UI is at `https://office-media.local`, for devices on the home network.
+An electric guitar plugs into an Apogee JAM 96k on the Pi. Guitarix 0.46.0 (Debian package) processes it and plays through the SMSL DAC, beside Sendspin and AirPlay. Its web UI is at `https://office-media.home.arpa` (or `https://office-media.local`), for devices on the home network.
 
 ```
 JAM 96k ─► gxweb_amp ─► gxweb_fx ─► SMSL ─► A5X

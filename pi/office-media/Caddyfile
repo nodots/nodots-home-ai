@@ -1,7 +1,7 @@
 # /etc/caddy/Caddyfile on the office-media Pi: the Guitarix web UIs over HTTPS,
 # for clients on private or link-local addresses. There is no login: Safari on
 # the iPad asked for the Basic-auth password again on every refresh.
-office-media.local, 192.168.77.106 {
+office-media.home.arpa, office-media.local, 192.168.77.106 {
 	tls internal
 	@outside not remote_ip private_ranges fe80::/10
 	handle @outside {

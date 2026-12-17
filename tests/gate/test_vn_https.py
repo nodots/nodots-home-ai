@@ -7,8 +7,8 @@ One ordered sequence against the host-wide singleton stack:
     compose config, caddy among them, all running; TCP 443 listening) -> the
     setup scripts create and update nothing (ha_add_wyoming, ha_add_anthropic,
     ha_create_pipeline default and Claude invocations, ollama_pull.sh,
-    ha_configure_http.py `updated: false`) -> through https://ha.local with
-    `ha.local` connected to 127.0.0.1: the frontend loads; WSS `auth_ok`; two
+    ha_configure_http.py `updated: false`) -> through https://ha.home.arpa with
+    `ha.home.arpa` connected to 127.0.0.1: the frontend loads; WSS `auth_ok`; two
     text runs on the preferred `Claude` pipeline ("what time is it" answered
     locally, "what is the capital of France" answered by Claude with "Paris");
     one spoken run (what-time-is-it.wav) reaching `tts-end`; an
@@ -20,7 +20,7 @@ One ordered sequence against the host-wide singleton stack:
     header is 401; Whisper, Piper and Ollama listen on 127.0.0.1 only.
 
 Every TLS connection uses a context that trusts `${HOME_AI_DATA}/caddy-root.crt`
-and nothing else. `ha.local` is never resolved through DNS or mDNS: the TCP
+and nothing else. `ha.home.arpa` is never resolved through DNS or mDNS: the TCP
 connection goes to 127.0.0.1 while SNI, certificate verification and the Host
 header carry the name (as tests/test_caddy.py). A connection from this host to
 its own LAN address travels over the loopback interface, so the LAN-peer
@@ -103,7 +103,7 @@ from gate.test_vc_claude import (
     wyoming_entry_ids,
 )
 
-HA_NAME = "ha.local"
+HA_NAME = "ha.home.arpa"
 LAN_ADDRESS = "192.168.77.103"
 LOOPBACK = "127.0.0.1"
 HTTPS_PORT = 443
@@ -184,7 +184,7 @@ def https_get(path: str, context: ssl.SSLContext) -> tuple[int, bytes]:
 
 
 def wss_connect(context: ssl.SSLContext):
-    """The connect context for https://ha.local's WebSocket; the socket goes to 127.0.0.1."""
+    """The connect context for https://ha.home.arpa's WebSocket; the socket goes to 127.0.0.1."""
     return connect(
         WSS_URL,
         ssl=context,
@@ -351,7 +351,7 @@ def assert_text_on_claude(run_: dict, claude_id: str, engine: str) -> dict:
 
 
 def wait_https(context: ssl.SSLContext) -> float:
-    """Poll GET https://ha.local/ until it answers 200; Caddy answers 502 until HA is up."""
+    """Poll GET https://ha.home.arpa/ until it answers 200; Caddy answers 502 until HA is up."""
     started = time.monotonic()
     deadline = started + READINESS_TIMEOUT
     while True:
@@ -496,7 +496,7 @@ def test_vn_https_end_to_end_exposure_closed(
     }, "ha_configure_http.py did not report updated: false on the stable target"
     phase("scripts", started)
 
-    # 3. Through https://ha.local (connected to 127.0.0.1): the frontend loads.
+    # 3. Through https://ha.home.arpa (connected to 127.0.0.1): the frontend loads.
     started = time.monotonic()
     status, body = https_get("/", pinned)
     log(f"https://{HA_NAME}/ via {LOOPBACK}: {status}, {len(body)} bytes, title present={HA_TITLE in body}")

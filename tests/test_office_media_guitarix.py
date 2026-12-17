@@ -304,7 +304,7 @@ def test_caddy_serves_https_to_loopback_for_lan_clients_only():
     """No login: Safari on the iPad asked for the Basic-auth password on every refresh
     (2026-11-28). Access is limited to private and link-local addresses instead."""
     text = CADDYFILE.read_text()
-    assert re.search(r"^office-media\.local, 192\.168\.77\.106 \{", text, re.MULTILINE)
+    assert re.search(r"^office-media\.home\.arpa, office-media\.local, 192\.168\.77\.106 \{", text, re.MULTILINE)
     assert "tls internal" in text
     assert "basicauth" not in text
     assert re.search(r"^\s*@outside not remote_ip private_ranges fe80::/10\s*$", text, re.MULTILINE)

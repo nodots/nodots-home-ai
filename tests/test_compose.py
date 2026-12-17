@@ -365,3 +365,12 @@ def test_mdns_alias_example_is_a_proxy_host() -> None:
     assert values["MDNS_ALIAS"] in ha_hosts
     assert values["MDNS_ALIAS_ADDRESS"] in ha_hosts
     assert values["MDNS_ALIAS"].endswith(".local")
+
+
+def test_dns_name_example_is_a_proxy_host() -> None:
+    """ha.home.arpa is an A record on the UniFi router's DNS (RFC 8375 name);
+    Caddy needs it in PROXY_HOSTS, and in MA_PROXY_HOSTS on 8443, to hold a
+    certificate for it."""
+    values = example_values()
+    ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
+    assert "ha.home.arpa" in ha_hosts, ha_hosts

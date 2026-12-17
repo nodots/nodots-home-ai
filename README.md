@@ -156,6 +156,7 @@ Each spoken or typed question that Claude answers costs a fraction of a cent in 
 
 Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
 
+- `https://ha.home.arpa`
 - `https://ha.local`
 - `https://192.168.77.103`
 
@@ -165,7 +166,7 @@ Caddy serves HTTP/1.1 and HTTP/2 on 443, with no HTTP/3. On port 80 it answers o
 
 ### `PROXY_HOSTS`
 
-`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.77.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.home.arpa, ha.local, 192.168.77.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
 
 ### Configuration changes
 
@@ -176,6 +177,10 @@ docker compose --env-file ~/home-ai/.env up -d --force-recreate caddy
 ```
 
 With the admin API off there is no reload.
+
+### The `ha.home.arpa` name
+
+The UniFi router (UDR7) answers DNS for `home.arpa`, the RFC 8375 name for home networks: `ha.home.arpa` is an A record for 192.168.77.103 (Settings, Policy Table, DNS; API `/proxy/network/v2/api/site/default/static-dns`). DHCP hands out the router as the DNS server and `home.arpa` as the domain. Check it with `dig +short @192.168.77.1 ha.home.arpa`.
 
 ### The `ha.local` name
 

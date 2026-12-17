@@ -28,8 +28,6 @@ REQUIRED_KEYS = (
     "PIPER_VOICE",
     "PROXY_HOSTS",
     "MA_PROXY_HOSTS",
-    "MDNS_ALIAS",
-    "MDNS_ALIAS_ADDRESS",
 )
 
 # Compose resolves these from the shell as well; cleared for the same reason.
@@ -43,11 +41,10 @@ SERVICES = {
     "caddy": "caddy",
     "music-assistant": "music-assistant",
     "esphome": "esphome",
-    "mdns-alias": "mdns-alias",
 }
 
 # Services that keep no state, hence no bind mount under the data root.
-STATELESS_SERVICES = {"mdns-alias"}
+STATELESS_SERVICES: set[str] = set()
 
 # Host paths the doc mounts verbatim; the only bind sources allowed outside
 # the data root.
@@ -60,7 +57,6 @@ SHARED_DATA_DIRS = {"music"}
 
 MUSIC_ASSISTANT_IMAGE = "ghcr.io/music-assistant/server:2.10.14"
 ESPHOME_IMAGE = "ghcr.io/esphome/esphome:2026.10.2"
-ZEROCONF_VERSION = "0.154.0"
 
 
 def write_env(directory: Path, data_root: Path, drop: str | None = None) -> Path:
@@ -255,7 +251,7 @@ def test_caddy_service(config: dict, data_root: Path) -> None:
 
 
 def test_caddyfile_keeps_http_redirects(config: dict) -> None:
-    """Caddy's automatic HTTP-to-HTTPS redirects stay on, so a bare ``ha.local`` reaches HTTPS."""
+    """Caddy's automatic HTTP-to-HTTPS redirects stay on, so a bare ``ha.home.arpa`` reaches HTTPS."""
     assert "disable_redirects" not in caddyfile(config), "the Caddyfile turns off HTTP redirects"
 
 
@@ -314,7 +310,7 @@ def test_caddyfile_site_is_ma_proxy_hosts(config: dict) -> None:
 
 def test_ma_proxy_hosts_example_uses_port_8443() -> None:
     """Every MA_PROXY_HOSTS entry is a PROXY_HOSTS entry on 8443, so it reuses
-    the names (and the ha.local mDNS alias) HA is already served on."""
+    the names HA is already served on."""
     values = example_values()
     ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
     ma_hosts = [h.strip() for h in values["MA_PROXY_HOSTS"].split(",")]
@@ -334,34 +330,24 @@ def test_esphome_service(config: dict, data_root: Path) -> None:
     assert binds == {(str(data_root / "esphome"), "/config")}
 
 
-def test_mdns_alias_service(config: dict) -> None:
-    """Host network (mDNS is link-local multicast on UDP 5353), the alias and
-    address from the env file, the script from the inline config, zeroconf
-    pinned in the inline Dockerfile and in the image tag."""
+def test_no_mdns_alias_service(config: dict) -> None:
+    """The router's DNS serves ha.home.arpa; no service publishes an mDNS alias."""
+    assert "mdns-alias" not in config["services"]
+    assert "mdns_alias" not in config.get("configs", {})
+
+
+def test_proxy_hosts_example_has_no_local_names() -> None:
+    """``.local`` names resolve over mDNS only, and nothing publishes one now."""
     values = example_values()
-    service = config["services"]["mdns-alias"]
-    assert service["network_mode"] == "host"
-    assert service["restart"] == "unless-stopped"
-    assert "ports" not in service, "host networking publishes no ports"
-    assert "privileged" not in service
-    assert service["environment"] == {
-        "MDNS_ALIAS": values["MDNS_ALIAS"],
-        "MDNS_ALIAS_ADDRESS": values["MDNS_ALIAS_ADDRESS"],
-    }
-    assert service["image"] == f"home-ai/mdns-alias:zeroconf-{ZEROCONF_VERSION}"
-    assert f"zeroconf=={ZEROCONF_VERSION}" in service["build"]["dockerfile_inline"]
-    assert service["configs"] == [{"source": "mdns_alias", "target": "/mdns_alias.py"}]
-    assert service["command"] == ["python", "/mdns_alias.py"]
-    script = config["configs"]["mdns_alias"]["content"]
-    assert 'os.environ["MDNS_ALIAS"]' in script
-    assert 'os.environ["MDNS_ALIAS_ADDRESS"]' in script
+    for key in ("PROXY_HOSTS", "MA_PROXY_HOSTS"):
+        hosts = [h.strip().rsplit(":", 1)[0] for h in values[key].split(",")]
+        assert not [h for h in hosts if h.endswith(".local")], (key, hosts)
 
 
-def test_mdns_alias_example_is_a_proxy_host() -> None:
-    """Caddy holds a certificate only for PROXY_HOSTS entries; an alias it does
-    not list would resolve and then fail the TLS handshake."""
+def test_dns_name_example_is_a_proxy_host() -> None:
+    """ha.home.arpa is an A record on the UniFi router's DNS (RFC 8375 name);
+    Caddy needs it in PROXY_HOSTS, and in MA_PROXY_HOSTS on 8443, to hold a
+    certificate for it."""
     values = example_values()
     ha_hosts = [h.strip() for h in values["PROXY_HOSTS"].split(",")]
-    assert values["MDNS_ALIAS"] in ha_hosts
-    assert values["MDNS_ALIAS_ADDRESS"] in ha_hosts
-    assert values["MDNS_ALIAS"].endswith(".local")
+    assert "ha.home.arpa" in ha_hosts, ha_hosts

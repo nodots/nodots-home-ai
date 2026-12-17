@@ -156,16 +156,16 @@ Each spoken or typed question that Claude answers costs a fraction of a cent in 
 
 Caddy listens on TCP 443 and forwards to Home Assistant on 127.0.0.1:8123. Any device on the home network reaches HA at:
 
-- `https://ha.local`
+- `https://ha.home.arpa`
 - `https://192.168.77.103`
 
 Because the browser sees HTTPS with a trusted certificate, the Assist microphone works. The SSH tunnel (`ssh -N -L 18123:localhost:8123 nuc`) is no longer needed. Port 8123 stays closed to the LAN; HA is reached from other devices only through Caddy.
 
-Caddy serves HTTP/1.1 and HTTP/2 on 443, with no HTTP/3. On port 80 it answers only with a permanent redirect (308) to the same URL over HTTPS, so typing `ha.local` or `http://ha.local` in a browser lands on `https://ha.local`. Its admin API is off. Access from outside the home is out of scope.
+Caddy serves HTTP/1.1 and HTTP/2 on 443, with no HTTP/3. On port 80 it answers only with a permanent redirect (308) to the same URL over HTTPS, so typing `ha.home.arpa` or `http://ha.home.arpa` in a browser lands on `https://ha.home.arpa`. Its admin API is off. Access from outside the home is out of scope.
 
 ### `PROXY_HOSTS`
 
-`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.local, 192.168.77.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
+`PROXY_HOSTS` in `~/home-ai/.env` lists the names and addresses Caddy serves, comma-separated and set per host. On the NUC it is `ha.home.arpa, 192.168.77.103`. Each entry gets a certificate from Caddy's local CA; an IP address gets an IP SAN. An address that is not listed gets no certificate, so its TLS handshake fails: an IPv6-literal URL, for example, does not work.
 
 ### Configuration changes
 
@@ -177,13 +177,13 @@ docker compose --env-file ~/home-ai/.env up -d --force-recreate caddy
 
 With the admin API off there is no reload.
 
-### The `ha.local` name
+### The `ha.home.arpa` name
 
-The `mdns-alias` service publishes `MDNS_ALIAS` (`ha.local`) over mDNS as an A record for `MDNS_ALIAS_ADDRESS` (192.168.77.103, a DHCP reservation on the UniFi router). It runs python-zeroconf on the host network beside Home Assistant's own mDNS responder; both share UDP 5353. It binds to `MDNS_ALIAS_ADDRESS`, so it exits if that address is not on the host; update the key, and `PROXY_HOSTS`, if the reservation changes. Both values must appear in `PROXY_HOSTS`, or Caddy has no certificate for them.
+The UniFi router (UDR7) answers DNS for `home.arpa`, the RFC 8375 name for home networks: `ha.home.arpa` is an A record for 192.168.77.103 (Settings, Policy Table, DNS; API `/proxy/network/v2/api/site/default/static-dns`). DHCP hands out the router as the DNS server and `home.arpa` as the domain. Check it with `dig +short @192.168.77.1 ha.home.arpa`.
 
-Avahi on the host was tried and dropped (it is not installed now): a line in `/etc/avahi/hosts` makes avahi also publish a reverse record for the address, and that was rejected with "Local name collision" because the host's own name (`nuc10.local`) already has one. Until this service, a second LAN host (the NUC8) ran `avahi-publish -a -R ha.local 192.168.10.103` instead (the LAN was 192.168.10.0/24 then).
+### mDNS alias, removed
 
-Check it from another LAN host with `dns-sd -G v4 ha.local` (macOS) or `avahi-resolve -4 -n ha.local` (Linux). If the service is down, `ha.local` does not resolve; `https://192.168.77.103` still works.
+`ha.local` was published over mDNS, first by avahi on the NUC8, then by an `mdns-alias` container on this host. Resolution was unreliable, and it was replaced by the router's DNS record above. `.local` names resolve over mDNS only, so the name changed.
 
 ### Firewall
 

@@ -3,7 +3,7 @@
 Run on the stack host after ``make up`` and ``make ca``. Every TLS check uses a
 context that trusts ``${HOME_AI_DATA}/caddy-root.crt`` and nothing else.
 
-- Names in ``PROXY_HOSTS`` (``ha.local``) are not resolved through DNS or mDNS:
+- Names in ``PROXY_HOSTS`` (``ha.home.arpa``) are not resolved through DNS or mDNS:
   the TCP connection goes to 127.0.0.1 while SNI, certificate verification and
   the ``Host`` header use the name.
 - IP addresses in ``PROXY_HOSTS`` are connected to directly, so the LAN address

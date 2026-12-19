@@ -1,9 +1,11 @@
 """Wyoming config entries in Home Assistant, created by ``scripts/ha_add_wyoming.py``.
 
-The suite is stateful against the singleton HA: the first test deletes every
-``wyoming`` entry (and nothing else) so the "before the script" state is
-re-creatable on every run. Tests run in file order; later tests build on the
-entries the first test creates.
+The suite is stateful against the singleton HA: the first test deletes the
+``wyoming`` entries the script manages (``WYOMING_HOST`` with ``WHISPER_PORT``
+and ``PIPER_PORT``) and nothing else, so the "before the script" state is
+re-creatable on every run. Other ``wyoming`` entries, such as a voice satellite,
+are left in place and asserted unchanged. Tests run in file order; later tests
+build on the entries the first test creates.
 
 Home Assistant 2026.9.3 exposes no entry ``data`` over REST or WebSocket
 (``ConfigEntry.as_json_fragment``), so host and port are read from HA's own
@@ -78,8 +80,26 @@ def _wyoming_entries(client: HaClient) -> list[dict]:
     return entries
 
 
-def _other_entry_ids(client: HaClient) -> set[str]:
-    return {entry["entry_id"] for entry in client.get(ENTRY_PATH) if entry["domain"] != DOMAIN}
+def _managed_ids(endpoints_by_id: dict[str, tuple], managed: list[tuple[str, int]]) -> set[str]:
+    """Ids of the entries whose ``(host, port)`` is one of the script's endpoints."""
+    wanted = set(managed)
+    return {entry_id for entry_id, endpoint in endpoints_by_id.items() if endpoint in wanted}
+
+
+def _wyoming_endpoints_by_id(client: HaClient, root: Path) -> dict[str, tuple]:
+    ids = [entry["entry_id"] for entry in _wyoming_entries(client)]
+    stored = stored_entry_data(root, ids)
+    return {entry_id: (data.get("host"), data.get("port")) for entry_id, data in stored.items()}
+
+
+def _managed_entries(client: HaClient, root: Path, managed: list[tuple[str, int]]) -> list[dict]:
+    ids = _managed_ids(_wyoming_endpoints_by_id(client, root), managed)
+    return [entry for entry in _wyoming_entries(client) if entry["entry_id"] in ids]
+
+
+def _unmanaged_entry_ids(client: HaClient, root: Path, managed: list[tuple[str, int]]) -> set[str]:
+    managed_ids = {entry["entry_id"] for entry in _managed_entries(client, root, managed)}
+    return {entry["entry_id"] for entry in client.get(ENTRY_PATH)} - managed_ids
 
 
 def _run_script() -> subprocess.CompletedProcess:
@@ -100,17 +120,19 @@ def _run_script() -> subprocess.CompletedProcess:
 @pytest.mark.stack
 def test_script_creates_two_entries(ha, data_root, wyoming_endpoints):
     assert [port for _, port in wyoming_endpoints] == EXPECTED_PORTS
-    others_before = _other_entry_ids(ha)
+    others_before = _unmanaged_entry_ids(ha, data_root, wyoming_endpoints)
+    print(f"unmanaged entries kept: {sorted(others_before)}")
 
-    for entry in _wyoming_entries(ha):
+    for entry in _managed_entries(ha, data_root, wyoming_endpoints):
         print(f"deleting wyoming entry {entry['entry_id']} ({entry['title']})")
         ha.delete(f"{ENTRY_PATH}/{entry['entry_id']}")
-    assert _wyoming_entries(ha) == []
+    assert _managed_entries(ha, data_root, wyoming_endpoints) == []
+    assert _unmanaged_entry_ids(ha, data_root, wyoming_endpoints) == others_before
 
     proc = _run_script()
     assert proc.returncode == 0
 
-    entries = _wyoming_entries(ha)
+    entries = _managed_entries(ha, data_root, wyoming_endpoints)
     stored = stored_entry_data(data_root, [entry["entry_id"] for entry in entries])
     endpoints = {entry_id: (data["host"], data["port"]) for entry_id, data in stored.items()}
     for entry in entries:
@@ -121,18 +143,18 @@ def test_script_creates_two_entries(ha, data_root, wyoming_endpoints):
     reported = json.loads(proc.stdout)
     assert {item["entry_id"] for item in reported} == {entry["entry_id"] for entry in entries}
     assert all(item["created"] for item in reported)
-    assert _other_entry_ids(ha) == others_before
+    assert _unmanaged_entry_ids(ha, data_root, wyoming_endpoints) == others_before
 
 
 @pytest.mark.stack
-def test_script_is_idempotent(ha):
-    before = {entry["entry_id"] for entry in _wyoming_entries(ha)}
+def test_script_is_idempotent(ha, data_root, wyoming_endpoints):
+    before = {entry["entry_id"] for entry in _managed_entries(ha, data_root, wyoming_endpoints)}
     assert len(before) == 2
 
     proc = _run_script()
     assert proc.returncode == 0
 
-    after = {entry["entry_id"] for entry in _wyoming_entries(ha)}
+    after = {entry["entry_id"] for entry in _managed_entries(ha, data_root, wyoming_endpoints)}
     assert after == before
     reported = json.loads(proc.stdout)
     assert {item["entry_id"] for item in reported} == before
@@ -150,8 +172,8 @@ def _wyoming_speech_entities(client: HaClient, entry_ids: set[str]) -> dict[str,
 
 
 @pytest.mark.stack
-def test_stt_and_tts_entities_exist(ha):
-    entry_ids = {entry["entry_id"] for entry in _wyoming_entries(ha)}
+def test_stt_and_tts_entities_exist(ha, data_root, wyoming_endpoints):
+    entry_ids = {entry["entry_id"] for entry in _managed_entries(ha, data_root, wyoming_endpoints)}
     assert len(entry_ids) == 2
 
     deadline = time.monotonic() + ENTITY_WAIT_SECONDS
@@ -192,6 +214,19 @@ def test_bad_token_rejected(ha_url):
     with pytest.raises(HaAuthError) as ws:
         asyncio.run(client.ws_call("ping"))
     assert "auth_invalid" in str(ws.value)
+
+
+def test_managed_ids_exclude_other_wyoming_endpoints():
+    endpoints_by_id = {
+        "piper": ("127.0.0.1", 10200),
+        "whisper": ("127.0.0.1", 10300),
+        "satellite": ("192.168.77.106", 10700),
+        "same_port_other_host": ("192.168.77.106", 10200),
+        "no_host": (None, None),
+    }
+    managed = [("127.0.0.1", 10200), ("127.0.0.1", 10300)]
+
+    assert _managed_ids(endpoints_by_id, managed) == {"piper", "whisper"}
 
 
 SENTINEL_TOKEN = "sentinel-token-must-not-appear-0123456789"

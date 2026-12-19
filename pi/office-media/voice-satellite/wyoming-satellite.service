@@ -13,8 +13,8 @@ ExecStart=%h/.local/share/wyoming-satellite-venv/bin/python -m wyoming_satellite
   --wake-uri tcp://127.0.0.1:10400 --wake-word-name okay_nabu --snd-volume-multiplier 0.25 --debug
 Restart=always
 RestartSec=5
-StandardOutput=append:%h/.local/state/wyoming/satellite.log
-StandardError=append:%h/.local/state/wyoming/satellite.log
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=default.target

@@ -192,8 +192,9 @@ NUC, replies through `office_limiter`. HA Wyoming entry "Office satellite"
 | File | Goes to | Purpose |
 |---|---|---|
 | `voice-satellite/xvf-mic` | `~/.local/bin/xvf-mic` (mode 755) | records the XVF3800 in stereo and writes channel `XVF_CHANNEL` (default 0) as mono s16 |
-| `voice-satellite/wyoming-satellite.service` | `~/.config/systemd/user/` | wyoming-satellite on :10700, mic channel 1, replies via `pw-play --raw` to the default sink at `--snd-volume-multiplier 0.25` (−12 dB, set by ear with the SMSL at 99 and ADAMs at 100); log `~/.local/state/wyoming/satellite.log` |
-| `voice-satellite/wyoming-microwakeword.service` | `~/.config/systemd/user/` | wyoming-microwakeword on 127.0.0.1:10400; log `~/.local/state/wyoming/microwakeword.log` |
+| `voice-satellite/wyoming-satellite.service` | `~/.config/systemd/user/` | wyoming-satellite on :10700, mic channel 1, replies via `pw-play --raw` to the default sink at `--snd-volume-multiplier 0.25` (−12 dB, set by ear with the SMSL at 99 and ADAMs at 100); logs to the journal (`journalctl --user -u wyoming-satellite`) |
+| `voice-satellite/wyoming-microwakeword.service` | `~/.config/systemd/user/` | wyoming-microwakeword on 127.0.0.1:10400; logs to the journal (`journalctl --user -u wyoming-microwakeword`) |
+| `journald/90-persistent.conf` | `/etc/systemd/journald.conf.d/` (root, mode 644) | `Storage=persistent`, `SystemMaxUse=200M`; overrides Raspberry Pi OS's `40-rpi-volatile-storage.conf`, which kept the journal in RAM and lost it at every reboot |
 | `voice-satellite/xvf-aec-reference.service` | `~/.config/systemd/user/` | `pw-loopback` from the SMSL monitor to the XVF3800's USB playback, the far-end reference for its echo cancellation |
 
 ```sh
@@ -202,7 +203,8 @@ python3 -m venv ~/.local/share/wyoming-microwakeword-venv
 git clone --depth 1 --branch v1.4.1 https://github.com/rhasspy/wyoming-satellite ~/.local/share/wyoming-satellite-src
 python3 -m venv ~/.local/share/wyoming-satellite-venv
 ~/.local/share/wyoming-satellite-venv/bin/pip install -e ~/.local/share/wyoming-satellite-src
-mkdir -p ~/.local/state/wyoming
+sudo install -D -m 644 journald/90-persistent.conf /etc/systemd/journald.conf.d/90-persistent.conf
+sudo systemctl restart systemd-journald
 systemctl --user daemon-reload
 systemctl --user enable --now wyoming-microwakeword xvf-aec-reference wyoming-satellite
 ```
